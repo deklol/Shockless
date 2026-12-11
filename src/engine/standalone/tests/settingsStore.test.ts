@@ -68,6 +68,22 @@ describe("standalone settings store", () => {
     rmSync(root, { recursive: true, force: true });
     rmSync(legacyRoot, { recursive: true, force: true });
   });
+
+  it("stores a game server address and rejects malformed ones", () => {
+    const root = tempRoot("server");
+    mkdirSync(root, { recursive: true });
+    const store = new SettingsStore(root);
+
+    assert.equal(store.read().serverHost, null);
+    store.update({ serverHost: " 192.168.1.20 ", serverPort: 30000 });
+    assert.deepEqual([store.read().serverHost, store.read().serverPort], ["192.168.1.20", 30000]);
+    store.update({ versionCheckBuild: 1300 });
+    assert.equal(store.read().serverHost, "192.168.1.20", "other updates keep the server");
+    store.update({ serverHost: "tcp://host/path", serverPort: 70000 });
+    assert.deepEqual([store.read().serverHost, store.read().serverPort], [null, null]);
+
+    rmSync(root, { recursive: true, force: true });
+  });
 });
 
 function tempRoot(name: string): string {

@@ -139,7 +139,8 @@ function geometricScaleOp(a: LingoValue, b: LingoValue): LingoValue | null {
  * - integer op integer stays integer; `/` truncates toward zero.
  * - any float operand promotes the result to float.
  * - numeric strings coerce in arithmetic ("3" + 2 = 5); non-numeric strings
- *   are a script error.
+ *   are a script error, except in movies older than Director 11 (see
+ *   setNonNumericStringsCoerce).
  * - VOID coerces to 0 in arithmetic.
  * - string comparison and contains/starts are case-insensitive.
  * - lists compare by content.
@@ -159,6 +160,19 @@ export function setFloatPrecision(value: number): void {
 
 export function getFloatPrecision(): number {
   return floatPrecision;
+}
+
+let nonNumericStringsCoerce = false;
+
+/**
+ * Non-numeric strings in arithmetic give 0 instead of a script error. Director
+ * doesn't stop there: ScummVM's Director engine warns and uses a number taken
+ * from the string's address, so the value is meaningless. v13 relies on it:
+ * every trade window runs `integer("foo" & RETURN & ... & RETURN & 1 - 1)`
+ * (Room Handler Class.handle_stripinfo via handle_trade_items).
+ */
+export function setNonNumericStringsCoerce(value: boolean): void {
+  nonNumericStringsCoerce = value;
 }
 
 interface NumericOperand {
@@ -181,6 +195,9 @@ function toNumeric(value: LingoValue, context: string): NumericOperand {
     if (trimmed !== "" && !Number.isNaN(Number(trimmed))) {
       const parsed = Number(trimmed);
       return { value: parsed, isFloat: /[.eE]/.test(trimmed) };
+    }
+    if (nonNumericStringsCoerce) {
+      return { value: 0, isFloat: false };
     }
     throw new LingoScriptError(`${context}: expected a number, got "${value}"`);
   }

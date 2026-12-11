@@ -28,6 +28,7 @@ export {
   UnsupportedFeatureError,
 } from "./runtimeObjects";
 import * as ops from "./ops";
+import { SpriteChannel } from "./sprites";
 import {
   LINGO_VOID,
   LingoFloat,
@@ -307,6 +308,15 @@ export class Runtime implements LingoContext {
   // -- dispatch -------------------------------------------------------------
 
   callLocal(me: LingoValue, name: string, args: LingoValue[]): LingoValue {
+    // `handler(tsprite, ...)` with a sprite first argument is sent to the first
+    // behavior on that sprite defining it (as `tsprite.handler(...)` would).
+    if (args[0] instanceof SpriteChannel) {
+      for (const instance of args[0].scriptInstanceList.items) {
+        if (instance instanceof ScriptInstance && this.hasHandler(instance, name)) {
+          return this.callMethod(instance, name, args.slice(1));
+        }
+      }
+    }
     if (me instanceof ScriptInstance && this.hasHandler(me, name)) {
       return this.rememberResult(this.callHandlerOn(me, name, args));
     }
@@ -1748,6 +1758,10 @@ export class Runtime implements LingoContext {
     if (hostResult !== undefined) {
       return hostResult;
     }
+    if (refType === "xtra") {
+      // `xtra "Name"` / Keystone ASTs encode xtra("Name") as an objectRef; same as the builtin.
+      return this.builtin("xtra", [id]) ?? LINGO_VOID;
+    }
     return this.unsupported(`${refType} reference`);
   }
 
@@ -1832,8 +1846,26 @@ export class Runtime implements LingoContext {
     }
   }
 
-  putInto(): void {
-    this.unsupported("put into member/field target");
+  /** `put x into/after/before <target>` for targets codegen leaves to the runtime: a member or
+   * field (writes its text) and `the <prop> of <obj>`. Variables and chunks are compiled inline. */
+  putInto(mode: "into" | "after" | "before", value: LingoValue, target: unknown): void {
+    const ref = target as { kind?: string; refType?: string; id?: LingoValue; castLib?: LingoValue | null; property?: string; object?: LingoValue; detail?: string };
+    const combine = (current: LingoValue): LingoValue =>
+      mode === "into" ? ops.stringOf(value) : mode === "after" ? ops.concat(current, value) : ops.concat(value, current);
+    if (ref?.kind === "objectRef" && (ref.refType === "member" || ref.refType === "field")) {
+      const member = this.objectRef("member", ref.id ?? LINGO_VOID, ref.castLib ?? null);
+      if (member === LINGO_VOID) {
+        this.unsupported(`put ${mode} ${ref.refType} ${ops.displayString(ref.id ?? LINGO_VOID)}: no such member`);
+      }
+      this.setProp(member, "text", combine(mode === "into" ? LINGO_VOID : this.getProp(member, "text")));
+      return;
+    }
+    if (ref?.kind === "theOf" && ref.property) {
+      const object = ref.object ?? LINGO_VOID;
+      this.setTheOf(ref.property, object, combine(mode === "into" ? LINGO_VOID : this.theOf(ref.property, object)));
+      return;
+    }
+    this.unsupported(`put ${mode} ${ref?.kind === "unsupported" ? ref.detail : ref?.kind ?? "unknown"} target`);
   }
 
   /** Chunk pieces as [start, end) spans over the source text. Ranges return
@@ -1936,7 +1968,13 @@ export class Runtime implements LingoContext {
   chunkCount(source: LingoValue, chunkType: string): number {
     const text = ops.stringOf(source);
     if (chunkType === "char") return text.length;
-    return this.chunkRanges(text, chunkType).length;
+    const count = this.chunkRanges(text, chunkType).length;
+    // A trailing delimiter ends the last item rather than starting an empty
+    // one: Habbo's catalogue product lines end in a TAB, and v13 reads an
+    // 11th item as a deal count.
+    const delim = this.itemDelimiter || ",";
+    if (chunkType === "item" && text.length > 0 && text.endsWith(delim)) return count - 1;
+    return count;
   }
 
   private charChunkSelection(
@@ -2069,9 +2107,16 @@ export class Runtime implements LingoContext {
     return error;
   }
 
+  /** What `call()` gives when no target has the handler. VOID from Director
+   * 11 on; movies authored earlier get a non-zero value (see Movie), since
+   * their window events go on only when it isn't 0 (Habbo v13's
+   * `Window Instance Class.redirectEvent`, which v14 changed to check ilk). */
+  callWithoutHandlerResult: LingoValue = LINGO_VOID;
+
   private callTargets(handlerName: string, targets: LingoValue[], args: LingoValue[]): LingoValue {
     const method = handlerName.toLowerCase();
     let result: LingoValue = LINGO_VOID;
+    let handled = false;
     for (const target of targets) {
       const resolvedTarget = this.resolveManagerCallTarget(target);
       if (resolvedTarget instanceof MissingScriptInstance || resolvedTarget instanceof MissingScriptRef) {
@@ -2082,6 +2127,7 @@ export class Runtime implements LingoContext {
         if (!this.hasHandler(resolvedTarget, method)) {
           continue;
         }
+        handled = true;
         try {
           result = this.callMethod(resolvedTarget, method, args);
         } catch (error) {
@@ -2097,13 +2143,15 @@ export class Runtime implements LingoContext {
       try {
         const hostMethodResult = this.host.callMethod?.(resolvedTarget, method, args);
         if (hostMethodResult !== undefined) {
+          handled = true;
           result = hostMethodResult;
         }
       } catch (error) {
+        handled = true;
         this.reportCallTargetError(handlerName, error);
       }
     }
-    return result;
+    return handled ? result : this.callWithoutHandlerResult;
   }
 
   private resolveManagerCallTarget(target: LingoValue): LingoValue {
@@ -2829,7 +2877,12 @@ function ilkOf(value: LingoValue): string {
   if (value instanceof ScriptInstance) return "instance";
   if (isLingoObject(value)) {
     // CastMember -> #member, LingoPoint -> #point, LingoRect -> #rect, ...
-    return value.lingoType.toLowerCase();
+    // Director's names for the references: castLib(n) is #castLib (Habbo
+    // v13's Dynamic Downloader checks it), script("x") is #script.
+    const type = value.lingoType.toLowerCase();
+    if (type === "castlibref") return "castlib";
+    if (type === "scriptref") return "script";
+    return type;
   }
   return "object";
 }

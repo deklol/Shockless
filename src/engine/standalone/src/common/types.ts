@@ -48,6 +48,8 @@ export interface RuntimeReadiness {
   readonly assetFilesMissing?: number;
   readonly assetFilesInvalid?: number;
   readonly validation?: ProfileValidationSummary;
+  /** Unbobba profiles only: why the profile no longer matches its store revision (rebuilt at launch). */
+  readonly stale?: string;
 }
 
 export interface ProfileValidationSummary {
@@ -82,6 +84,71 @@ export interface RuntimeProfile {
   readonly sourceFingerprint?: string;
   readonly pipelineFingerprint?: string;
   readonly artifactCacheKey?: string;
+  /** Size the stage is shown at when it isn't 960x540 (Keystone habbo-xl: 1920x1080). */
+  readonly presentation?: { readonly width: number; readonly height: number };
+  /** Set for profiles built from an Unbobba store revision (a decoded Keystone client). */
+  readonly unbobba?: UnbobbaProfileSource;
+  /** Set for profiles that are a client pack (tools/client-pack.ts), not built here. */
+  readonly pack?: ClientPackSource;
+}
+
+/** Where a client pack came from. A pack carries all its files, so no local store backs it. */
+export interface ClientPackSource {
+  readonly versionId: string;
+  /** Which build of that version (tools/client-pack.ts writes each to its own directory). */
+  readonly buildId?: string;
+  readonly createdAt: string;
+  /** The hotel's client.json the pack was downloaded from, when it was. */
+  readonly source?: string;
+  readonly downloadedAt?: string;
+}
+
+export interface UnbobbaProfileSource {
+  readonly revision: string;
+  readonly build: string | null;
+  readonly exeSha256: string;
+  readonly unbobbaVersion: string;
+  readonly importedAt: string;
+  readonly store: string;
+  readonly entryMovie: { readonly name: string };
+  /** Set when the profile's hh_furni_* casts were assembled from Unbobba's furniture store. */
+  readonly furniture?: {
+    readonly casts: string;
+    readonly bundles: number;
+    readonly indexFetchedAt: string | null;
+    readonly stamp: string | null;
+  };
+}
+
+/** One imported revision in the Unbobba store (~/.unbobba/client/origins). */
+export interface UnbobbaRevisionSummary {
+  readonly revision: string;
+  readonly build: string | null;
+  readonly versionCheck: number | null;
+  readonly importedAt: string;
+  readonly entryMovies: readonly {
+    readonly name: string;
+    readonly displayWidth: number;
+    readonly displayHeight: number;
+    readonly default: boolean;
+  }[];
+}
+
+export interface UnbobbaStoreState {
+  readonly clientsRoot: string;
+  readonly revisions: readonly UnbobbaRevisionSummary[];
+  readonly selected: { readonly revision: string; readonly entryMovie: string | null } | null;
+  readonly error?: string;
+}
+
+/** A hotel's client.json (see main/clientPack.ts): download the client pack it announces. */
+export interface SyncClientPackRequest {
+  readonly clientUrl: string;
+}
+
+export interface ImportUnbobbaRequest {
+  readonly revision: string | null;
+  readonly entryMovie: string | null;
 }
 
 export interface ImportReport {
@@ -129,6 +196,16 @@ export interface LauncherSettings {
   readonly customHotelView: boolean;
   readonly rememberCredentials: boolean;
   readonly versionCheckBuild: number | null;
+  /** Game server the relay connects to (e.g. an emulator); null uses the relay's default. */
+  readonly serverHost: string | null;
+  readonly serverPort: number | null;
+}
+
+/** Where the relay's TCP upstream points, and which source chose it. */
+export interface RelayUpstream {
+  readonly host: string;
+  readonly port: number;
+  readonly source: "env" | "settings" | "default";
 }
 
 export interface LauncherState {
@@ -137,6 +214,9 @@ export interface LauncherState {
   readonly profiles: RuntimeProfile[];
   readonly settings: LauncherSettings;
   readonly credentialsSaved: boolean;
+  /** Keystone clients decoded by Unbobba, available to build profiles from. */
+  readonly unbobba?: UnbobbaStoreState;
+  readonly upstream?: RelayUpstream;
 }
 
 export interface ImportProfileRequest {
@@ -152,6 +232,8 @@ export interface UpdateLauncherSettingsRequest {
   readonly resizablePresentation?: boolean;
   readonly customHotelView?: boolean;
   readonly versionCheckBuild?: number | null;
+  readonly serverHost?: string | null;
+  readonly serverPort?: number | null;
 }
 
 export interface CredentialsInput {
@@ -160,5 +242,8 @@ export interface CredentialsInput {
 }
 
 export const DEFAULT_VERSION_CHECK_BUILD = 1128;
+/** The relay's built-in upstream (Sulake's server), used when nothing else is set. */
+export const DEFAULT_RELAY_UPSTREAM_HOST = "game-ous.habbo.com";
+export const DEFAULT_RELAY_UPSTREAM_PORT = 40001;
 export const ORIGINS_MINIMUM_BUILD_NUMBER = 306;
 export const PROFILE_RUNTIME_DATA_SCHEMA_VERSION = 4;

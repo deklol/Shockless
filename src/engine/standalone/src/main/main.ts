@@ -7,9 +7,14 @@ import type {
   LauncherState,
   RuntimeProfile,
   UpdateLauncherSettingsRequest,
+  ImportUnbobbaRequest,
+  SyncClientPackRequest,
+  ImportProgress,
+  RelayUpstream,
 } from "../common/types.js";
+import { DEFAULT_RELAY_UPSTREAM_HOST, DEFAULT_RELAY_UPSTREAM_PORT } from "../common/types.js";
 import { appCacheRoot, engineRootForRuntime, portableClientsRoot, standaloneRoot } from "./profilePaths.js";
-import { SettingsStore } from "./settingsStore.js";
+import { normalizeHost, normalizePort, SettingsStore } from "./settingsStore.js";
 import { CredentialStore } from "./credentials.js";
 import { ProfileStore } from "./profileStore.js";
 import { ProfileImporter, validateRuntimeReadiness } from "./profileImporter.js";
@@ -17,6 +22,10 @@ import { StandaloneStaticServer } from "./staticServer.js";
 import { OriginsRelayController } from "./relay.js";
 import { detectEngineExecutableScriptVersions } from "./originsRuntimeAdapter.js";
 import { detectAcceptedVersionCheckBuild } from "./versionCheckBuild.js";
+import { buildUnbobbaProfile, unbobbaStoreState, validateUnbobbaProfileReadiness } from "./unbobbaProfile.js";
+import { defaultProfileScriptCompiler } from "./profilePaths.js";
+import { syncClientPack } from "./clientPack.js";
+import { spawn } from "node:child_process";
 
 app.setName("ShocklessEngine");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
@@ -68,7 +77,24 @@ function launcherState(options: { readonly refreshRuntime?: boolean } = {}): Lau
     profiles: options.refreshRuntime ? profiles.map((profile) => refreshProfileRuntime(store, profile)) : profiles,
     settings: settingsStore().read(),
     credentialsSaved: credentialStore().hasCredentials(),
+    unbobba: unbobbaStoreState(),
+    upstream: relayUpstream(),
   };
+}
+
+// The relay's game server: ORIGINS_TCP_HOST/PORT win (dev and smoke runs), then the launcher's
+// Server setting, then the relay's built-in default (Sulake's server).
+function relayUpstream(): RelayUpstream {
+  const envHost = normalizeHost(process.env.ORIGINS_TCP_HOST ?? process.env.BRIDGE_TCP_HOST);
+  const envPort = normalizePort(process.env.ORIGINS_TCP_PORT ?? process.env.BRIDGE_TCP_PORT);
+  if (envHost || envPort) {
+    return { host: envHost ?? DEFAULT_RELAY_UPSTREAM_HOST, port: envPort ?? DEFAULT_RELAY_UPSTREAM_PORT, source: "env" };
+  }
+  const settings = settingsStore().read();
+  if (settings.serverHost) {
+    return { host: settings.serverHost, port: settings.serverPort ?? DEFAULT_RELAY_UPSTREAM_PORT, source: "settings" };
+  }
+  return { host: DEFAULT_RELAY_UPSTREAM_HOST, port: DEFAULT_RELAY_UPSTREAM_PORT, source: "default" };
 }
 
 function refreshProfileRuntime(
@@ -77,6 +103,13 @@ function refreshProfileRuntime(
   options: { readonly fullValidation?: boolean } = {},
 ): RuntimeProfile {
   const profileRoot = store.profileRoot(profile.id) ?? profile.profileRoot ?? join(store.profilesRoot, profile.id);
+  if (profile.unbobba) {
+    const runtime = validateUnbobbaProfileReadiness(profileRoot, profile);
+    if (JSON.stringify(runtime) === JSON.stringify(profile.runtime)) return profile;
+    const updated = { ...profile, runtime };
+    store.write(profileRoot, updated);
+    return updated;
+  }
   const runtime = validateRuntimeReadiness(
     join(profileRoot, profile.paths.runtimeData),
     profile.versionId,
@@ -146,6 +179,7 @@ ipcMain.handle("launcher:import-profile", async (_event, request: ImportProfileR
     profilesRoot: clientsRoot(),
     legacyProfilesRoot: legacyProfilesRoot(),
     engineRoot: engineRootForRuntime(),
+    upstream: relayUpstream(),
   });
   const profile = await importer.importProfile(request, (progress) => {
     launcherWindow?.webContents.send("launcher:import-progress", progress);
@@ -163,12 +197,104 @@ ipcMain.handle("launcher:import-profile", async (_event, request: ImportProfileR
   return launcherState();
 });
 
+// Builds a profile from a Keystone client decoded by Unbobba (~/.unbobba/client/origins/<revision>).
+// Progress reuses the import stages: no decompile or bitmap decoding happens on this path.
+ipcMain.handle("launcher:import-unbobba", async (_event, request: ImportUnbobbaRequest) => {
+  const profile = await importUnbobba(request);
+  if (!profile.runtime.ready) throw new Error(profile.runtime.reason ?? "Profile is not ready");
+  settingsStore().update({ activeProfileId: profile.id });
+  return launcherState();
+});
+
+async function importUnbobba(request: ImportUnbobbaRequest): Promise<RuntimeProfile> {
+  const started = Date.now();
+  const send = (stage: ImportProgress["stage"], state: ImportProgress["state"], message: string, percent: number) =>
+    launcherWindow?.webContents.send("launcher:import-progress", {
+      stage,
+      state,
+      message,
+      percent,
+      elapsedMs: Date.now() - started,
+    } satisfies ImportProgress);
+  const stageFor = { resolve: "validate", client: "sanitize", "runtime-data": "index-casts", scripts: "generate-scripts", done: "validate-profile" } as const;
+  const percentFor = { resolve: 5, client: 20, "runtime-data": 40, scripts: 70, done: 100 } as const;
+  let previous: ImportProgress["stage"] | null = null;
+  for (const skipped of ["projectorrays", "text-fields", "materialize-bitmaps"] as const) {
+    send(skipped, "skipped", "Not needed: Unbobba already decoded the client", 0);
+  }
+  const { profile } = await buildUnbobbaProfile({
+    revision: request.revision,
+    entryMovie: request.entryMovie,
+    profilesRoot: clientsRoot(),
+    compileScripts: (args) => runCompiler(args),
+    onProgress: (stage, message) => {
+      if (previous) send(previous, "done", "Done", percentFor[stage]);
+      previous = stageFor[stage];
+      send(stageFor[stage], stage === "done" ? "done" : "running", message, percentFor[stage]);
+    },
+  });
+  return profile;
+}
+
+// Downloads the client pack a hotel announces (its client.json) instead of importing a client.
+// Progress reuses the import stages; only files the profiles on disk lack come down.
+ipcMain.handle("launcher:sync-client-pack", async (_event, request: SyncClientPackRequest) => {
+  const started = Date.now();
+  const send = (stage: ImportProgress["stage"], state: ImportProgress["state"], message: string, percent: number) =>
+    launcherWindow?.webContents.send("launcher:import-progress", {
+      stage,
+      state,
+      message,
+      percent,
+      elapsedMs: Date.now() - started,
+    } satisfies ImportProgress);
+  for (const skipped of ["projectorrays", "text-fields", "index-casts", "generate-scripts"] as const) {
+    send(skipped, "skipped", "Not needed: the hotel serves this client prebuilt", 0);
+  }
+  send("validate", "running", `Asking ${request.clientUrl} for its client`, 2);
+  const result = await syncClientPack(request.clientUrl, clientsRoot(), (p) => {
+    if (p.phase === "manifest") {
+      send("validate", "done", `Hotel runs ${p.versionId}`, 5);
+      send("materialize-bitmaps", "running", "Reading the pack manifest", 5);
+    } else if (p.phase === "files" && p.filesTotal) {
+      const mb = (n = 0) => (n / 1e6).toFixed(1);
+      const percent = 5 + Math.round((90 * (p.filesDone ?? 0)) / p.filesTotal);
+      send("materialize-bitmaps", "running", `${p.filesDone}/${p.filesTotal} files, ${mb(p.bytesDownloaded)}/${mb(p.bytesToDownload)} MB`, percent);
+    }
+  });
+  send("materialize-bitmaps", "done", result.updated ? `${result.filesDownloaded} downloaded, ${result.filesReused} reused` : "Already up to date", 95);
+  const profile = profileStore().read(result.profileId);
+  if (!profile) throw new Error(`downloaded ${result.versionId}, but it doesn't read as a profile`);
+  send("validate-profile", "done", `Ready: ${profile.displayName ?? result.versionId}`, 100);
+  settingsStore().update({ activeProfileId: profile.id });
+  return launcherState();
+});
+
+function runCompiler(args: string[]): Promise<void> {
+  // The bundled compiler runs on Electron's own Node, as the import pipeline's tools do.
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [defaultProfileScriptCompiler(), ...args], {
+      env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += String(chunk)));
+    child.stderr.on("data", (chunk) => (output += String(chunk)));
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0 ? resolvePromise() : reject(new Error(`profile-script-compiler failed (${code})\n${output.trim()}`)),
+    );
+  });
+}
+
 ipcMain.handle("launcher:update-settings", (_event, request: UpdateLauncherSettingsRequest) => {
   settingsStore().update({
     fixedStage: request.fixedStage,
     resizablePresentation: request.resizablePresentation,
     customHotelView: request.customHotelView,
     versionCheckBuild: request.versionCheckBuild,
+    serverHost: request.serverHost,
+    serverPort: request.serverPort,
   });
   return launcherState();
 });
@@ -212,8 +338,14 @@ ipcMain.handle("launcher:clear-cache", () => {
 ipcMain.handle("launcher:play-profile", async (_event, profileId: string) => {
   const store = profileStore();
   const rawProfile = store.read(profileId);
-  const profile = rawProfile ? refreshProfileRuntime(store, rawProfile) : null;
+  let profile = rawProfile ? refreshProfileRuntime(store, rawProfile) : null;
   if (!profile) throw new Error(`Unknown profile: ${profileId}`);
+  if (profile.unbobba && profile.runtime.stale) {
+    // The store revision changed under this profile (Unbobba re-imported it): rebuild from it,
+    // same revision and entry movie, so the launch never runs casts against stale scripts.
+    console.log(`[launcher] rebuilding ${profile.id}: ${profile.runtime.stale}`);
+    profile = await importUnbobba({ revision: profile.unbobba.revision, entryMovie: profile.entryMovie });
+  }
   if (!profile.runtime.ready) throw new Error(profile.runtime.reason ?? "Profile is not ready to launch");
   await playProfile(profile);
   settingsStore().update({ activeProfileId: profile.id });
@@ -221,7 +353,7 @@ ipcMain.handle("launcher:play-profile", async (_event, profileId: string) => {
 });
 
 async function playProfile(profile: RuntimeProfile): Promise<void> {
-  await relay.start();
+  await relay.start(relayUpstream());
   staticServer ??= new StandaloneStaticServer(cacheRoot(), {
     engineRoot: engineRootForRuntime(),
     profilesRoot: clientsRoot(),
@@ -256,18 +388,20 @@ async function playProfile(profile: RuntimeProfile): Promise<void> {
   const fixedStage = !forceResizable && settings.fixedStage !== false && settings.resizablePresentation !== true;
   const resizable = !fixedStage;
   const title = `Shockless Engine - ${profileWindowTitle(profile)}`;
+  // habbo-xl (and any drawRect-scaled entry movie) opens at its presentation size
+  const windowSize = fixedStage && profile.presentation ? profile.presentation : { width: 960, height: 540 };
 
   if (gameWindow && !gameWindow.isDestroyed()) {
     gameWindow.setTitle(title);
     gameWindow.setResizable(resizable);
     gameWindow.setMinimumSize(resizable ? 960 : 1, resizable ? 540 : 1);
-    gameWindow.setContentSize(960, 540);
+    gameWindow.setContentSize(windowSize.width, windowSize.height);
     await gameWindow.loadURL(launchUrl);
     if (!standaloneHeadlessEnabled()) gameWindow.show();
   } else {
     gameWindow = new BrowserWindow({
-      width: 960,
-      height: 540,
+      width: windowSize.width,
+      height: windowSize.height,
       useContentSize: true,
       resizable,
       minWidth: resizable ? 960 : undefined,
@@ -293,7 +427,11 @@ async function playProfile(profile: RuntimeProfile): Promise<void> {
 
 async function launchVersionCheckBuild(profile: RuntimeProfile, manualOverride: number | null): Promise<number> {
   if (manualOverride !== null) return manualOverride;
-  const detected = await detectAcceptedVersionCheckBuild({ preferredBuilds: [profile.versionCheckBuild] });
+  // A Keystone client's build comes from its own Lingo (Unbobba reads it from the Login Handler's
+  // VERSIONCHECK); the server is expected to accept what the client sends, so don't probe for it.
+  if (profile.unbobba && profile.versionCheckBuild) return profile.versionCheckBuild;
+  const upstream = relayUpstream();
+  const detected = await detectAcceptedVersionCheckBuild({ preferredBuilds: [profile.versionCheckBuild], upstream });
   const build = detected.build ?? profile.versionCheckBuild;
   if (build !== profile.versionCheckBuild) {
     const store = profileStore();

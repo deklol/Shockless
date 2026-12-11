@@ -35,6 +35,8 @@ export const FAST_ENTRY_DEFAULT_CAST_KEEP = [
 
 export type GeneratedScriptEntry = {
   readonly castFile: string;
+  /** Keystone: the entry movie (habbo, habbo-xl) an internal-cast script belongs to. */
+  readonly entryMovie?: string | null;
   readonly scriptType: string;
   readonly memberNumber: number | null;
   readonly memberName: string | null;
@@ -87,15 +89,45 @@ export async function fetchImageBitmap(
 }
 
 export function deliverBitmapPixels(bitmap: BitmapInfo, decoded: ImageBitmap | null): void {
+  const pixels = decoded && bitmap.bitDepth === 1 ? oneBitPixels(decoded) : decoded;
+  // A member shown in another palette keeps its pixels as palette indices.
+  const indexPalette = bitmap.indexPngOnDecode ? bitmap.sourcePaletteColors : undefined;
   const existing = bitmap.decoded;
   if (existing) {
     existing.setMatteCoveragePolicy(bitmap.ink8AlphaPolicy);
-    existing.adoptDrawable(decoded);
-  } else if (decoded) {
-    bitmap.decoded = LingoImage.fromDrawable(decoded, bitmap.width, bitmap.height).setMatteCoveragePolicy(bitmap.ink8AlphaPolicy);
+    existing.adoptDrawable(pixels, indexPalette);
+  } else if (pixels) {
+    bitmap.decoded = LingoImage.fromDrawable(pixels, bitmap.width, bitmap.height).setMatteCoveragePolicy(bitmap.ink8AlphaPolicy);
+    if (indexPalette) bitmap.decoded.indexByPalette(indexPalette);
   } else {
     bitmap.decoded = new LingoImage(bitmap.width, bitmap.height, 32, undefined, { initWhite: false }).setMatteCoveragePolicy(bitmap.ink8AlphaPolicy);
   }
+}
+
+/**
+ * A 1-bit member's pixels as Director draws them: set bits black, clear bits
+ * white. Exported PNGs carry the bits as entries 1 and 0 of the member's
+ * palette (Keystone's 1-bit shadows are #FFFFCC on systemMac, #FEFEFE on
+ * grayscale), which would make every shadow a light patch.
+ */
+function oneBitPixels(decoded: ImageBitmap): CanvasImageSource {
+  if (typeof OffscreenCanvas === "undefined") return decoded;
+  const canvas = new OffscreenCanvas(decoded.width, decoded.height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return decoded;
+  ctx.drawImage(decoded, 0, 0);
+  const data = ctx.getImageData(0, 0, decoded.width, decoded.height);
+  const p = data.data;
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i + 3] === 0) continue;
+    const white = p[i] === 255 && p[i + 1] === 255 && p[i + 2] === 255;
+    const value = white ? 255 : 0;
+    p[i] = value;
+    p[i + 1] = value;
+    p[i + 2] = value;
+  }
+  ctx.putImageData(data, 0, 0);
+  return canvas;
 }
 
 export function limitCastEntryVariables(text: string, limit: number, keepNames: ReadonlySet<string>): string {
@@ -129,7 +161,11 @@ export function parseCastEntryKeep(value: string | null): Set<string> {
 
 export function runtimeVersionFromParams(params: URLSearchParams): string {
   const candidate = (params.get("profileVersion") ?? params.get("versionId") ?? "release306").trim();
-  return /^release\d+$/i.test(candidate) ? candidate.toLowerCase() : "release306";
+  // releaseNNN (Shockwave imports) or <revision>-<entryMovie> (Unbobba/Keystone, e.g.
+  // origins-prod-46-habbo-xl, or a pre-Origins release folder, release13.2_b12). Kept to safe file-name characters: it names runtime-data files.
+  return /^release\d+$/i.test(candidate) || /^[a-z0-9][a-z0-9._-]{0,95}$/i.test(candidate)
+    ? candidate.toLowerCase()
+    : "release306";
 }
 
 export async function generatedScriptsForRuntimeVersion(runtimeVersion: string, profileId: string): Promise<{

@@ -61,6 +61,19 @@ describe("expressions", () => {
     expect((concat.right as BinaryExpression).operator).toBe("+");
   });
 
+  it("binds concatenation tighter than contains and starts", () => {
+    // ProjectorRays leaves these unparenthesized: x contains (QUOTE & n & QUOTE).
+    const handler = handlerOf('on t\n  x = s contains QUOTE & n & QUOTE\n  y = s starts "a" && n\nend\n');
+    for (const [statement, operator] of [
+      [handler.body[0], "contains"],
+      [handler.body[1], "starts"],
+    ] as const) {
+      const test = (statement as AssignmentStatement).value as BinaryExpression;
+      expect(test.operator).toBe(operator);
+      expect((test.right as BinaryExpression).operator).toMatch(/^&&?$/);
+    }
+  });
+
   it("parses property lists, empty property lists, and lists", () => {
     const handler = handlerOf("on t\n  x = [#a: 1, #b: [:]]\n  y = [1, -2]\nend\n");
     const x = (handler.body[0] as AssignmentStatement).value;

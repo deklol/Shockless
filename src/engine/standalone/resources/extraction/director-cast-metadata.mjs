@@ -15,7 +15,8 @@ export function readDirectorCastMetadata(chunksRoot) {
   const config = readProjectorRaysJson(configJsonPath);
   const minMember = finiteInteger(config.minMember, "DRCF minMember", configJsonPath);
   const maxMember = finiteInteger(config.maxMember, "DRCF maxMember", configJsonPath);
-  if (minMember < 1 || maxMember < minMember) {
+  // An empty cast (empty.cct) is minMember 1, maxMember 0.
+  if (minMember < 1 || maxMember < minMember - 1) {
     throw new Error(`Invalid Director cast member range ${minMember}..${maxMember}: ${configJsonPath}`);
   }
 

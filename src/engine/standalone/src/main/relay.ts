@@ -2,24 +2,37 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, writeFileSync, type WriteStream } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import type { RelayUpstream } from "../common/types.js";
 import { defaultRelayScript } from "./profilePaths.js";
 
 export class OriginsRelayController {
   private child: ChildProcess | null = null;
   private logStream: WriteStream | null = null;
+  private upstream: RelayUpstream | null = null;
 
   constructor(private readonly cacheRoot: () => string) {}
 
-  async start(): Promise<void> {
+  /** Starts the relay towards `upstream`, restarting our own relay if it points elsewhere. */
+  async start(upstream: RelayUpstream): Promise<void> {
+    const running = this.child && !this.child.killed && this.child.exitCode === null;
+    if (running && this.upstream && !sameUpstream(this.upstream, upstream)) {
+      await this.stopAndWait();
+    } else if (running) {
+      return;
+    }
+    // Someone else's relay (e.g. a dev relay) already owns the port; it keeps its own upstream.
     if (await isTcpOpen("127.0.0.1", 12326, 150)) return;
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
     const script = defaultRelayScript();
     if (!existsSync(script)) {
       throw new Error(`Origins relay script not found: ${script}`);
     }
     const logPath = this.logPath();
     mkdirSync(join(this.cacheRoot(), "logs"), { recursive: true });
-    writeFileSync(logPath, `\n[${new Date().toISOString()}] starting relay: ${script}\n`, { flag: "a" });
+    writeFileSync(
+      logPath,
+      `\n[${new Date().toISOString()}] starting relay: ${script} upstream=${upstream.host}:${upstream.port} (${upstream.source})\n`,
+      { flag: "a" },
+    );
     this.logStream?.end();
     this.logStream = createWriteStream(logPath, { flags: "a" });
     const electronRunAsNode = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
@@ -30,11 +43,14 @@ export class OriginsRelayController {
         ...electronRunAsNode,
         ORIGINS_WS_HOST: "127.0.0.1",
         ORIGINS_WS_PORT: "12326",
+        ORIGINS_TCP_HOST: upstream.host,
+        ORIGINS_TCP_PORT: String(upstream.port),
         ...(relayTrace ? { ORIGINS_LOG_PACKETS: "1" } : {}),
       },
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    this.upstream = upstream;
     this.child.stdout?.pipe(this.logStream, { end: false });
     this.child.stderr?.pipe(this.logStream, { end: false });
     this.child.on("exit", (code, signal) => {
@@ -50,13 +66,29 @@ export class OriginsRelayController {
   stop(): void {
     this.child?.kill();
     this.child = null;
+    this.upstream = null;
     this.logStream?.end();
     this.logStream = null;
+  }
+
+  private async stopAndWait(): Promise<void> {
+    const child = this.child;
+    const exited = child && child.exitCode === null ? new Promise((resolve) => child.once("exit", resolve)) : null;
+    this.stop();
+    await exited;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && (await isTcpOpen("127.0.0.1", 12326, 150))) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   logPath(): string {
     return join(this.cacheRoot(), "logs", "origins-relay.log");
   }
+}
+
+function sameUpstream(a: RelayUpstream, b: RelayUpstream): boolean {
+  return a.host === b.host && a.port === b.port;
 }
 
 async function waitForTcp(host: string, port: number, timeoutMs: number): Promise<boolean> {

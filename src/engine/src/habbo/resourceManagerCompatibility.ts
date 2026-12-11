@@ -144,10 +144,16 @@ function aliasMemberNumber(
   return 0;
 }
 
-function getMemberNumber(resourceManager: ScriptInstance, members: CastRegistry, memberNameValue: LingoValue): number {
+function getMemberNumber(
+  resourceManager: ScriptInstance,
+  members: CastRegistry,
+  memberNameValue: LingoValue,
+  searchUnindexed: boolean,
+): number {
   const memberName = ops.stringOf(memberNameValue);
   if (memberName.length === 0) return 0;
   const indexed = indexedMemberNumber(resourceManager, memberName);
+  if (!searchUnindexed) return indexed;
   const allMembers = resourceManager.props.get("pallmemnumlist");
   if (indexed !== 0) {
     const resolved = colorBackedPaletteAliasNumber(resourceManager, members, memberName, indexed);
@@ -175,7 +181,7 @@ export function indexRelease306MemberAliases(resourceManager: ScriptInstance, me
   if (!aliasMember || aliasMember.name !== "memberalias.index") return 0;
 
   for (const { alias, target, negated } of parsedMemberAliasIndex(aliasMember)) {
-    const targetNumber = getMemberNumber(resourceManager, members, target);
+    const targetNumber = getMemberNumber(resourceManager, members, target, true);
     if (typeof targetNumber === "number" && targetNumber > 0) {
       setResourceMemberIndex(allMembers, alias, negated ? -targetNumber : targetNumber);
     }
@@ -309,7 +315,18 @@ function unregisterMembersFast(
   return 1;
 }
 
-export function installRelease306ResourceManagerCompatibility(runtime: Runtime, members: CastRegistry): void {
+/**
+ * `searchUnindexed`: getmemnum also finds members the index lacks, by name
+ * across loaded casts and through their alias indexes (release306). Habbo
+ * v13 relies on getmemnum reading only the index: its Dynamic Downloader
+ * copies a downloaded member to the bin only while getmemnum doesn't know
+ * the name yet.
+ */
+export function installRelease306ResourceManagerCompatibility(
+  runtime: Runtime,
+  members: CastRegistry,
+  { searchUnindexed = true }: { searchUnindexed?: boolean } = {},
+): void {
   if (installedRuntimes.has(runtime)) return;
   installedRuntimes.add(runtime);
 
@@ -317,7 +334,7 @@ export function installRelease306ResourceManagerCompatibility(runtime: Runtime, 
   runtime.callMethod = (receiver: LingoValue, method: string, args: LingoValue[]): LingoValue => {
     if (receiver instanceof ScriptInstance && receiver.module.scriptName === "Resource Manager Class") {
       const lowerMethod = method.toLowerCase();
-      if (lowerMethod === "readaliasindexesfromfield") {
+      if (lowerMethod === "readaliasindexesfromfield" && searchUnindexed) {
         const castNumberArg = args[1];
         const castNumber =
           typeof castNumberArg === "number"
@@ -331,10 +348,10 @@ export function installRelease306ResourceManagerCompatibility(runtime: Runtime, 
         }
       }
       if (lowerMethod === "getmemnum") {
-        return getMemberNumber(receiver, members, args[0] ?? LINGO_VOID);
+        return getMemberNumber(receiver, members, args[0] ?? LINGO_VOID, searchUnindexed);
       }
       if (lowerMethod === "exists") {
-        return getMemberNumber(receiver, members, args[0] ?? LINGO_VOID) !== 0 ? 1 : 0;
+        return getMemberNumber(receiver, members, args[0] ?? LINGO_VOID, searchUnindexed) !== 0 ? 1 : 0;
       }
       if (lowerMethod === "preindexmembers") {
         if (preIndexMembers(runtime, receiver, members, args[0] ?? LINGO_VOID)) {

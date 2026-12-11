@@ -422,6 +422,15 @@ class HandlerEmitter {
         return `{ kind: "theOf", property: ${jsString(target.property.toLowerCase())}, object: ${this.expression(target.object)} }`;
       case "chunk":
         return `{ kind: "chunk", chunkType: ${jsString(target.chunkType)}, start: ${this.expression(target.start)}, end: ${target.end ? this.expression(target.end) : "null"}, source: ${this.expression(target.source)} }`;
+      case "callExpression": {
+        // `put x into field(name[, cast])`: Keystone ASTs (and the parenthesised form) give a call.
+        const callee = target.callee.toLowerCase();
+        if ((callee === "field" || callee === "member") && target.arguments.length >= 1 && target.arguments.length <= 2) {
+          const castLib = target.arguments[1] ? this.expression(target.arguments[1]) : "null";
+          return `{ kind: "objectRef", refType: ${jsString(callee)}, id: ${this.expression(target.arguments[0]!)}, castLib: ${castLib} }`;
+        }
+        return `{ kind: "unsupported", detail: ${jsString(`call ${target.callee}`)} }`;
+      }
       default:
         return `{ kind: "unsupported", detail: ${jsString(target.kind)} }`;
     }

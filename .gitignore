@@ -6,3 +6,6 @@ artifacts/
 node_modules/
 dist/
 clients/
+
+# profiles built from the Unbobba store (tools/unbobba-profile.ts)
+src/engine/generated/profiles/

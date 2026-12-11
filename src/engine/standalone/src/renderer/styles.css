@@ -638,3 +638,26 @@ dd {
   background: rgba(22, 233, 255, 0.42);
   border: 1px solid rgba(0, 0, 0, 0.58);
 }
+
+/* Keystone client picker (Unbobba store revisions x entry movies); matches the inputs. */
+.unbobba-picker select {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(5, 6, 7, 0.82);
+  color: #f5f7fa;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.unbobba-picker select:focus {
+  border-color: #16e9ff;
+  box-shadow: 0 0 0 1px rgba(22, 233, 255, 0.42);
+}
+
+.unbobba-picker {
+  margin-bottom: 8px;
+}

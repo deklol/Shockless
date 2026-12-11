@@ -21,6 +21,7 @@
     "standalone:audio-harness": "node scripts/verify-audio-harness.mjs",
     "profile:import": "tsx src/cli/profile-import.ts",
     "profile:doctor": "tsx src/cli/profile-doctor.ts",
+    "pack:sync": "tsx src/cli/pack-sync.ts",
     "profile:refresh-sounds": "tsx src/cli/profile-refresh-sounds.ts",
     "profile:refresh-visuals": "tsx src/cli/profile-refresh-visuals.ts",
     "profile:refresh-external-bitmaps": "tsx src/cli/profile-refresh-external-bitmaps.ts",

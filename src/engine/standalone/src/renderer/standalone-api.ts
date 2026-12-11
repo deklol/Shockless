@@ -2,6 +2,8 @@ import type {
   CredentialsInput,
   ImportProgress,
   ImportProfileRequest,
+  ImportUnbobbaRequest,
+  SyncClientPackRequest,
   LauncherState,
   UpdateLauncherSettingsRequest,
 } from "../common/types";
@@ -10,6 +12,9 @@ export interface StandaloneApi {
   getState(): Promise<LauncherState>;
   selectFolder(): Promise<string | null>;
   importProfile(request: ImportProfileRequest): Promise<LauncherState>;
+  /** Build a profile from a Keystone client decoded by Unbobba (~/.unbobba/client/origins). */
+  importUnbobba(request: ImportUnbobbaRequest): Promise<LauncherState>;
+  syncClientPack(request: SyncClientPackRequest): Promise<LauncherState>;
   updateSettings(request: UpdateLauncherSettingsRequest): Promise<LauncherState>;
   setActiveProfile(profileId: string): Promise<LauncherState>;
   playProfile(profileId: string): Promise<LauncherState>;

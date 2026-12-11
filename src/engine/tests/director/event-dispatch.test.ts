@@ -315,3 +315,30 @@ describe("Director event dispatch hierarchy", () => {
     expect(calls).toEqual(["outer:start", "inner", "outer:end"]);
   });
 });
+
+describe("Function-style calls with a sprite first argument", () => {
+  it("prefers the sprite behavior's handler over a movie-script global, else uses the global", () => {
+    const calls: string[] = [];
+    const globalModule = moduleFor("movie-script", "movie", {
+      registerprocedure: (_ctx, _me, args) => {
+        calls.push(`global:${args.length}`);
+        return 0;
+      },
+    });
+    const behaviorModule = moduleFor("broker", "behavior", {
+      registerprocedure: (_ctx, me, args) => {
+        calls.push(`behavior:${args.slice(1).join(",")}`);
+        return me instanceof ScriptInstance ? 1 : -1;
+      },
+    });
+    const movie = createMovie();
+    movie.runtime.movieHandlers.set("registerprocedure", { module: globalModule } as never);
+    const sprite = configureSprite(movie, 5);
+    sprite.scriptInstanceList.items.push(movie.runtime.instantiate(behaviorModule, []));
+
+    expect(movie.runtime.callLocal(LINGO_VOID, "registerProcedure", [sprite, "m", "id"])).toBe(1);
+    expect(calls).toEqual(["behavior:m,id"]);
+    expect(movie.runtime.callLocal(LINGO_VOID, "registerProcedure", ["window", "m", "id"])).toBe(0);
+    expect(calls).toEqual(["behavior:m,id", "global:3"]);
+  });
+});

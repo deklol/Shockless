@@ -1,6 +1,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
+import { readFromArchives } from "../common/castArchive.js";
 import type { RuntimeProfile } from "../common/types.js";
 import { normalizeOriginsExternalVariables, ORIGINS_GAMEDATA_URLS } from "./originsGamedata.js";
 import { repoRootFromStandalone } from "./profilePaths.js";
@@ -67,15 +68,20 @@ export class StandaloneStaticServer {
       const relativePath = pathname.slice("/origins-data/".length);
       const [rootKey, ...rest] = relativePath.split("/");
       const requestPath = rest.join("/");
+      // resolve, not join: a path may be absolute (Unbobba profiles' assets live in the store)
       const roots =
         rootKey === "client"
-          ? [join(profileRoot, profile.paths.client)]
+          ? [resolve(profileRoot, profile.paths.client)]
           : rootKey === "runtime-data"
-            ? [join(profileRoot, profile.paths.runtimeData)]
+            ? [resolve(profileRoot, profile.paths.runtimeData)]
             : rootKey === "assets"
-              ? [join(profileRoot, profile.paths.assets)]
+              ? [
+                  resolve(profileRoot, profile.paths.assets),
+                  // Unbobba profiles: furniture bundles live in Unbobba's furniture store
+                  ...(profile.unbobba?.furniture ? [profile.unbobba.furniture.casts] : []),
+                ]
               : rootKey === "scripts"
-                ? [join(profileRoot, profile.paths.scripts)]
+                ? [resolve(profileRoot, profile.paths.scripts)]
               : [];
       const match = roots
         .map((root) => safeJoin(root, requestPath))
@@ -87,6 +93,16 @@ export class StandaloneStaticServer {
         }
         sendFile(response, match);
         return;
+      }
+      if (roots.length > 0) {
+        // Client packs group their files into archives (common/castArchive.ts).
+        const packed = readFromArchives(profileRoot, `${rootKey}/${requestPath}`);
+        if (packed) {
+          response.statusCode = 200;
+          response.setHeader("content-type", mimeType(requestPath));
+          response.end(packed);
+          return;
+        }
       }
       if (rootKey === "client") {
         const cachedGamedata = await this.cachedOriginsGamedata(requestPath);

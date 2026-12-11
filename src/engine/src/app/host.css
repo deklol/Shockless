@@ -41,6 +41,12 @@ body[data-dev-quick-login="1"] #quick-login-panel {
   display: block;
 }
 
+/* Logged in: hidden, keeping its space so the stage doesn't move. */
+body[data-dev-quick-login="0"] #quick-login-panel {
+  display: block;
+  visibility: hidden;
+}
+
 #quick-login-panel h1 {
   margin: 0 0 6px;
   font: 700 11px/1.2 Consolas, monospace;

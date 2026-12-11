@@ -434,7 +434,22 @@ export class StageRenderer {
             ? member!.effectiveImage()
             : (directBitmap?.decoded && !directBitmap.decoded.incomplete ? directBitmap.decoded : null)
           : null;
-      const buffer = member!.image ?? directBitmapBuffer ?? (!member!.bitmap?.pngUrl ? (member!.bitmap?.decoded ?? null) : null);
+      // 1-bit members, and members whose palette a script changed, draw
+      // from their decoded pixels: black and white, or recoloured, as in
+      // Director. Their PNGs hold the export palette's colours instead.
+      const decodedBuffer =
+        !member!.image &&
+        !directBitmapBuffer &&
+        member!.bitmap?.pngUrl &&
+        (member!.bitmap.bitDepth === 1 || member!.usesRemappedPalette())
+          ? member!.effectiveImage()
+          : null;
+      if (decodedBuffer?.incomplete) continue;
+      const buffer =
+        member!.image ??
+        directBitmapBuffer ??
+        decodedBuffer ??
+        (!member!.bitmap?.pngUrl ? (member!.bitmap?.decoded ?? null) : null);
       const maskImage = channel.ink === 9 ? this.directorMaskImageFor(member!) : null;
       if (needsDirectPixelInk && directBitmapBuffer?.incomplete) continue;
       if (maskImage?.incomplete) continue;
@@ -833,7 +848,17 @@ export class StageRenderer {
     runtimeImageBuffer = false,
     maskImage: LingoImage | null = null,
   ): Texture | null {
-    if (ink !== 8 && ink !== 9 && ink !== 36 && ink !== 41 && ink !== 33) {
+    const bgTint = spriteBgColor instanceof LingoColor ? spriteBgColor : paletteColor("systemMac", backColor);
+    const fgTint = paletteColor("systemMac", foreColor);
+    // Director tints a sprite under copy and matte: black becomes the
+    // foreColor and white the bgColor, as copyPixels does; in an indexed
+    // image the greys between them follow in step. Habbo v13 colours furni
+    // with grayscale layers and its figure editor's swatches with white
+    // 32-bit images, both by bgColor.
+    const tintSprite =
+      (ink === 0 || ink === 8) &&
+      !(bgTint.r === 255 && bgTint.g === 255 && bgTint.b === 255 && fgTint.r === 0 && fgTint.g === 0 && fgTint.b === 0);
+    if (ink !== 8 && ink !== 9 && ink !== 36 && ink !== 41 && ink !== 33 && !tintSprite) {
       return this.imageTextureFor(image);
     }
     const el = image.el;
@@ -903,6 +928,9 @@ export class StageRenderer {
     if (bufferSpriteInkUsesMultiplyTint(ink)) {
       this.applyDarkenColorFilter(ctx, canvas.width, canvas.height, bg, fg);
     }
+    if (tintSprite) {
+      this.applySpriteTint(ctx, canvas.width, canvas.height, fg, bg, image.depth <= 8);
+    }
     if (entry.texture) {
       entry.texture.source.update();
     } else {
@@ -959,6 +987,31 @@ export class StageRenderer {
       }
     }
     ctx.putImageData(data, 0, 0);
+  }
+
+  /** Black becomes fg and white bg; with `ramp`, each grey level picks its
+   * colour between them too. */
+  private applySpriteTint(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    fg: LingoColor,
+    bg: LingoColor,
+    ramp: boolean,
+  ): void {
+    const image = ctx.getImageData(0, 0, width, height);
+    const data = image.data;
+    for (let offset = 0; offset < data.length; offset += 4) {
+      if (data[offset + 3] === 0) continue;
+      const sum = data[offset]! + data[offset + 1]! + data[offset + 2]!;
+      const grey = data[offset] === data[offset + 1] && data[offset + 1] === data[offset + 2];
+      if (!(ramp ? grey || sum === 0 || sum === 765 : sum === 0 || sum === 765)) continue;
+      const level = sum / (3 * 255);
+      data[offset] = Math.round(fg.r + (bg.r - fg.r) * level);
+      data[offset + 1] = Math.round(fg.g + (bg.g - fg.g) * level);
+      data[offset + 2] = Math.round(fg.b + (bg.b - fg.b) * level);
+    }
+    ctx.putImageData(image, 0, 0);
   }
 
   private applyDarkenColorFilter(

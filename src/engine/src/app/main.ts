@@ -3,7 +3,7 @@ import "./host.css";
 // Director arithmetic inks map to GPU blend operations, including subtract,
 // Lightest, and Darkest. Pixi only honors these through this extension.
 import "pixi.js/advanced-blend-modes";
-import { DirectorMovie, MovieManifest } from "@director/Movie";
+import { DIRECTOR_11_FILE_VERSION, DirectorMovie, MovieManifest } from "@director/Movie";
 import { WebAudioBackend } from "@director/audio/WebAudioBackend";
 import * as DirectorLingoRuntime from "@director/lingo";
 import { LingoRect } from "@director/geometry";
@@ -92,6 +92,7 @@ import {
 import { installRelease306ResourceManagerCompatibility } from "../habbo/resourceManagerCompatibility";
 import { installRelease306RoomBufferCompatibility } from "../habbo/roomBufferCompatibility";
 import { enableRelease306RoomAssetVariables } from "../habbo/roomAssetVariables";
+import { installJavaScriptProxyCompatibility } from "../habbo/javaScriptProxyCompatibility";
 import { installRelease306StringServicesCompatibility } from "../habbo/stringServicesCompatibility";
 import { installRelease306TextManagerCompatibility } from "../habbo/textManagerCompatibility";
 import { installOriginsVariableManagerCompatibility } from "../habbo/variableManagerCompatibility";
@@ -244,6 +245,18 @@ async function boot(): Promise<void> {
   // ticks.
   app.ticker.stop();
   let syncSceneEffectOverlay = (): void => {};
+  // Director drawRect scaling (manifest.presentation): the stage renders at its own size and the
+  // canvas is shown scaled; stagePoint maps input back through the canvas bounds.
+  const presentationScale =
+    manifest.presentation && !resizablePresentation
+      ? {
+          x: Math.max(0.01, manifest.presentation.width / manifest.stage.width),
+          y: Math.max(0.01, manifest.presentation.height / manifest.stage.height),
+        }
+      : { x: 1, y: 1 };
+  if (presentationScale.x !== 1 || presentationScale.y !== 1) {
+    appendLog("info", `presentation ${manifest.presentation!.width}x${manifest.presentation!.height} (stage ${manifest.stage.width}x${manifest.stage.height})`);
+  }
   const stageScreenWidth = (): number => Math.max(1, Math.round(app.screen.width || manifest.stage.width));
   const stageScreenHeight = (): number => Math.max(1, Math.round(app.screen.height || manifest.stage.height));
   const resizePixiStage = (width: number, height: number): boolean => {
@@ -254,12 +267,17 @@ async function boot(): Promise<void> {
       stageScreenWidth() !== nextWidth ||
       stageScreenHeight() !== nextHeight ||
       Math.abs(app.renderer.resolution - nextResolution) > 0.001;
-    const cssWidth = `${nextWidth}px`;
-    const cssHeight = `${nextHeight}px`;
+    const cssWidth = `${Math.round(nextWidth * presentationScale.x)}px`;
+    const cssHeight = `${Math.round(nextHeight * presentationScale.y)}px`;
     const styleChanged = app.canvas.style.width !== cssWidth || app.canvas.style.height !== cssHeight;
     if (rendererChanged) app.renderer.resize(nextWidth, nextHeight, nextResolution);
     if (app.canvas.style.width !== cssWidth) app.canvas.style.width = cssWidth;
     if (app.canvas.style.height !== cssHeight) app.canvas.style.height = cssHeight;
+    if (presentationScale.x !== 1 || presentationScale.y !== 1) {
+      // the standalone page sizes #stage-wrap for 960x540; a scaled presentation needs its own box
+      stageWrapEl.style.width = cssWidth;
+      stageWrapEl.style.height = cssHeight;
+    }
     if (rendererChanged) syncSceneEffectOverlay();
     return rendererChanged || styleChanged;
   };
@@ -543,6 +561,9 @@ async function boot(): Promise<void> {
   };
 
   const audioBackend = new WebAudioBackend();
+  const netTextDecoder = new TextDecoder(
+    (manifest.director?.version ?? DIRECTOR_11_FILE_VERSION) < DIRECTOR_11_FILE_VERSION ? "windows-1252" : "utf-8",
+  );
   const movie = new DirectorMovie(
     manifest,
     { log: appendLog },
@@ -558,11 +579,12 @@ async function boot(): Promise<void> {
     async (url) => {
       let promise = textCache.get(url);
       if (!promise) {
-        promise = fetch(url).then((response) => {
+        promise = fetch(url).then(async (response) => {
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
           }
-          return response.text();
+          // Director before 11 has no Unicode: its texts are ANSI bytes.
+          return netTextDecoder.decode(await response.arrayBuffer());
         }).then((text) => {
           if (!/(?:^|\/)external_variables\.txt(?:\?|$)/i.test(url)) return text;
           let variables = text;
@@ -658,10 +680,13 @@ async function boot(): Promise<void> {
   movieForStageImage = movie;
   installRelease306CastLoadCompatibility(movie.runtime);
   installRelease306RoomBufferCompatibility(movie.runtime, members);
-  installRelease306ResourceManagerCompatibility(movie.runtime, members);
+  installRelease306ResourceManagerCompatibility(movie.runtime, members, {
+    searchUnindexed: (manifest.director?.version ?? DIRECTOR_11_FILE_VERSION) >= DIRECTOR_11_FILE_VERSION,
+  });
   installOriginsVariableManagerCompatibility(movie.runtime);
   installRelease306StringServicesCompatibility(movie.runtime);
   installRelease306TextManagerCompatibility(movie.runtime);
+  installJavaScriptProxyCompatibility(movie.runtime);
   const wallItemAnywherePlacement = installWallItemAnywhereCompatibility(movie.runtime);
   const floorItemAnywherePlacement = installFloorItemAnywhereCompatibility(movie.runtime);
   let sourcePerfTraceInstalled = false;
@@ -1106,10 +1131,24 @@ async function boot(): Promise<void> {
     sourceWindowRefreshRequested = true;
   });
 
-  for (const entry of executableScripts.scripts) {
-    movie.runtime.register(entry.module, entry.castFile, { memberNumber: entry.memberNumber });
+  // Keystone profiles carry internal scripts for each entry movie (habbo, habbo-xl); register
+  // only the selected one's (?entryMovie=, default: the first in the registry).
+  const entryMovies = [...new Set(executableScripts.scripts.map((entry) => entry.entryMovie?.toLowerCase()).filter(Boolean))];
+  const entryMovie = params.get("entryMovie")?.toLowerCase() || entryMovies[0] || null;
+  if (entryMovie && entryMovies.length && !entryMovies.includes(entryMovie)) {
+    appendLog("error", `entry movie ${entryMovie} not in this profile (${entryMovies.join(", ")})`);
   }
-  appendLog("info", `registered ${executableScripts.scripts.length} executable generated scripts from ${executableScripts.version}`);
+  let registeredScripts = 0;
+  for (const entry of executableScripts.scripts) {
+    if (entry.entryMovie && entry.entryMovie.toLowerCase() !== entryMovie) continue;
+    movie.runtime.register(entry.module, entry.castFile, { memberNumber: entry.memberNumber });
+    registeredScripts += 1;
+  }
+  appendLog(
+    "info",
+    `registered ${registeredScripts} executable generated scripts from ${executableScripts.version}` +
+      (entryMovies.length ? ` (entry movie ${entryMovie} of ${entryMovies.join(", ")})` : ""),
+  );
 
   const copyTraceStats = createCopyTraceStats();
   const phaseTimings = {
@@ -3098,6 +3137,24 @@ function setupQuickLoginPanel(): void {
     return;
   }
   document.body.dataset.devQuickLogin = "1";
+  // Hidden while the client is logged in: the Login Handler sets the
+  // session's userLoggedIn on the login OK.
+  const loggedIn = (): boolean => {
+    const engine = (window as unknown as {
+      __engine?: { objectMethod?: (id: string, method: string, args?: unknown[]) => unknown };
+    }).__engine;
+    try {
+      return (
+        Boolean(engine?.objectMethod?.("#session", "exists", ["userLoggedIn"])) &&
+        Number(engine?.objectMethod?.("#session", "get", ["userLoggedIn"])) === 1
+      );
+    } catch {
+      return false;
+    }
+  };
+  window.setInterval(() => {
+    document.body.dataset.devQuickLogin = loggedIn() ? "0" : "1";
+  }, 1000);
   emailInput.value = params.get("quickEmail") ?? localStorage.getItem("habbo.quick.email") ?? "";
   passwordInput.value = params.get("quickPassword") ?? localStorage.getItem("habbo.quick.password") ?? "";
   for (const input of [emailInput, passwordInput]) {

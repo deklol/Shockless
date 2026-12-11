@@ -474,4 +474,33 @@ describe("Director text members", () => {
 
     expect(movie.getProp(sprite, "skew")).toBe(180);
   });
+
+  it("puts into, after and before a field's text", () => {
+    const members = new CastRegistry(
+      {
+        movie: { casts: [{ number: 2, name: "bin", members: [{ number: 1, name: "log", type: "field", text: "b" }] }] },
+        textFields: [],
+        bitmaps: [],
+      },
+      "/assets/",
+    );
+    members.loadCast("bin");
+    const movie = new DirectorMovie(
+      { stage: { width: 640, height: 480, backgroundColor: "#000000" }, casts: [], score: { frameRate: 12, markers: [], behaviors: [], frames: [] } },
+      { log: () => {} },
+      async () => {},
+      async () => "",
+      members,
+    );
+    const field = { kind: "objectRef", refType: "field", id: "log", castLib: null };
+
+    movie.runtime.putInto("after", "c", field);
+    movie.runtime.putInto("before", "a", field);
+    expect(members.fieldText("log")).toBe("abc");
+    movie.runtime.putInto("into", 42, { ...field, refType: "member", castLib: "bin" });
+    expect(members.fieldText("log")).toBe("42");
+    movie.runtime.putInto("into", "x", { ...field, id: "missing" });
+    expect(members.fieldText("log")).toBe("42");
+  });
 });
+
