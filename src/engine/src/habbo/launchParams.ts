@@ -2,6 +2,9 @@ export const ORIGINS306_DEFAULT_CONNECTION_HOST = "game-ous.habbo.com";
 export const ORIGINS306_DEFAULT_CONNECTION_PORT = 40001;
 export const ORIGINS306_DEFAULT_USERPAGE_TEMPLATE = "http://%predefined%//rd/%ID%";
 export const ORIGINS306_DEFAULT_CLIENT_VERSION_ID = 1128;
+// Keystone origins-prod-119 supplies this in the native host and rewrites
+// outgoing VERSIONCHECK even when startSession has a literal 1148.
+export const KEYSTONE_NATIVE_VERSION_CHECK_BUILD = 10000;
 export const ORIGINS306_DEFAULT_VERSION_CHECK_CLIENT_TYPE = "2";
 export const ORIGINS306_DEFAULT_VERSION_CHECK_EXTERNAL_VARIABLES_URL = "http://origins-gamedata.habbo.com/external_variables/1";
 export const SHOCKLESS_DEFAULT_ACTIVE_FURNI_ANIMATION_THROTTLE = 0;
@@ -11,6 +14,10 @@ export type Origins306ConnectionParams = {
   readonly port: number;
 };
 
+export function preservesClientAuthoredHandshake(searchParams: URLSearchParams = new URLSearchParams()): boolean {
+  return searchParams.get("preserveVersionCheck") === "1";
+}
+
 export function origins306ExternalParams(searchParams: URLSearchParams = new URLSearchParams()): Map<string, string> {
   const params = new Map<string, string>();
   const connection = origins306ConnectionParams(searchParams);
@@ -18,6 +25,9 @@ export function origins306ExternalParams(searchParams: URLSearchParams = new URL
   const userpageTemplate = firstParam(searchParams, ["link.format.userpage", "userPageTemplate"]) ?? ORIGINS306_DEFAULT_USERPAGE_TEMPLATE;
   const clientVersionId = origins306ClientVersionId(searchParams);
   const defaultBundle = [
+    ...(searchParams.get("keystoneProfile") === "1"
+      ? [`external.variables.txt=${origins306VersionCheckExternalVariablesUrl(searchParams)}`]
+      : []),
     `connection.info.host=${connection.host}`,
     `connection.info.port=${connection.port}`,
     "connection.info.id=#info",
@@ -26,7 +36,7 @@ export function origins306ExternalParams(searchParams: URLSearchParams = new URL
     `connection.mus.port=${musConnection.port}`,
     "connection.mus.id=#mus",
     `link.format.userpage=${userpageTemplate}`,
-    `client.version.id=${clientVersionId}`,
+    ...(clientVersionId !== undefined ? [`client.version.id=${clientVersionId}`] : []),
     `furni.extended.animation.throttle.enabled=${SHOCKLESS_DEFAULT_ACTIVE_FURNI_ANIMATION_THROTTLE}`,
   ].join(";");
 
@@ -43,18 +53,20 @@ export function origins306ExternalParams(searchParams: URLSearchParams = new URL
   return params;
 }
 
-export function origins306ClientVersionId(searchParams: URLSearchParams = new URLSearchParams()): number {
-  return (
-    parsePositiveInt(
-      firstParam(searchParams, [
-        "client.version.id",
-        "clientVersionId",
-        "release306VersionCheck",
-        "release306VersionCheckBuild",
-        "versionCheckBuild",
-      ]),
-    ) ?? ORIGINS306_DEFAULT_CLIENT_VERSION_ID
+export function origins306ClientVersionId(searchParams: URLSearchParams = new URLSearchParams()): number | undefined {
+  const parsed = parsePositiveInt(
+    firstParam(searchParams, [
+      "client.version.id",
+      "clientVersionId",
+      "release306VersionCheck",
+      "release306VersionCheckBuild",
+      "versionCheckBuild",
+    ]),
   );
+  if (parsed !== undefined) return parsed;
+  if (preservesClientAuthoredHandshake(searchParams)) return undefined;
+  if (searchParams.get("keystoneProfile") === "1") return KEYSTONE_NATIVE_VERSION_CHECK_BUILD;
+  return ORIGINS306_DEFAULT_CLIENT_VERSION_ID;
 }
 
 export function origins306VersionCheckClientType(searchParams: URLSearchParams = new URLSearchParams()): string {
@@ -102,7 +114,9 @@ export function overrideOrigins306ExternalVariables(
   text: string,
   searchParams: URLSearchParams = new URLSearchParams(),
 ): string {
-  let result = setExternalVariable(text, "client.version.id", String(origins306ClientVersionId(searchParams)));
+  const clientVersionId = origins306ClientVersionId(searchParams);
+  let result =
+    clientVersionId === undefined ? text : setExternalVariable(text, "client.version.id", String(clientVersionId));
   result = setExternalVariable(
     result,
     "furni.extended.animation.throttle.enabled",

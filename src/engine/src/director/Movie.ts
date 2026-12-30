@@ -1254,6 +1254,16 @@ export class DirectorMovie implements DirectorHost {
     const netResult = this.netJobs.call(name, args);
     if (netResult !== undefined) return netResult;
     switch (name) {
+      case "keystonefurnituregesture": {
+        // Keystone moved the modifier checks out of Room Interface Lingo.
+        switch (String(args[0]).toLowerCase()) {
+          case "move": return this.optionDown;
+          case "rotate": return this.shiftDown;
+          case "rotateplacement": return this.shiftDown && !this.optionDown ? 1 : 0;
+          case "pickup": return this.controlDown;
+          default: return 0;
+        }
+      }
       case "keypressed":
         return this.isKeyPressed(args[0] ?? LINGO_VOID) ? 1 : 0;
       case "sendsprite":
@@ -1954,6 +1964,8 @@ export class DirectorMovie implements DirectorHost {
           return receiver.rotation;
         case "skew":
           return receiver.skew;
+        case "furniturefinish":
+          return receiver.furnitureFinish;
         case "ilk":
           return LingoSymbol.for("sprite");
         case "forecolor":
@@ -2361,6 +2373,9 @@ export class DirectorMovie implements DirectorHost {
           return true;
         case "skew":
           if (this.setSpriteNumberProperty(receiver, "skew", this.numericValue(value))) this.onStageChange();
+          return true;
+        case "furniturefinish":
+          if (this.setSpriteValueProperty(receiver, "furnitureFinish", value)) this.onStageChange();
           return true;
         case "forecolor":
           if (this.setSpriteNumberProperty(receiver, "foreColor", this.integerValue(value))) this.onStageChange();

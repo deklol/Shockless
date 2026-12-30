@@ -11,6 +11,8 @@ export class StandaloneStaticServer {
   private portValue = 0;
   private currentProfile: RuntimeProfile | null = null;
   private missingLogCount = 0;
+  /** Served as steam_build.txt: 1 makes the client offer Steam login. */
+  steamLogin = false;
 
   constructor(
     private readonly cacheRoot: string,
@@ -83,6 +85,11 @@ export class StandaloneStaticServer {
               : rootKey === "scripts"
                 ? [resolve(profileRoot, profile.paths.scripts)]
               : [];
+      if (rootKey === "client" && requestPath.toLowerCase() === "steam_build.txt") {
+        response.setHeader("cache-control", "no-store");
+        sendText(response, 200, this.steamLogin ? "1" : "");
+        return;
+      }
       const match = roots
         .map((root) => safeJoin(root, requestPath))
         .find((candidate) => candidate && existsSync(candidate) && statSync(candidate).isFile());

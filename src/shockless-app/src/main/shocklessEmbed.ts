@@ -57,6 +57,7 @@ interface RuntimeProfileDetails extends ClientLibraryProfile {
   readonly resizablePresentation: boolean;
   readonly customHotelView?: boolean;
   readonly paths: RuntimeProfilePaths;
+  readonly unbobba?: { readonly revision: string; readonly furniture?: { readonly casts: string } };
 }
 
 export interface ShocklessSettings {
@@ -241,7 +242,7 @@ export class ShocklessEmbedController {
           entryView: (settingApplies ? shocklessSettings.entryView : null) ?? null,
           versionCheckBuild:
             positiveInteger(process.env.SHOCKLESS_VERSION_CHECK_BUILD) ??
-            (versionSettingApplies ? shocklessSettings.versionCheckBuild : profile.versionCheckBuild),
+            (versionSettingApplies ? shocklessSettings.versionCheckBuild : profile.unbobba ? null : profile.versionCheckBuild),
           steamLogin:
             settingApplies &&
             shocklessSettings.steamLogin &&
@@ -279,7 +280,7 @@ export function buildShocklessEmbedUrl(baseUrl: string, context: LaunchContext):
   url.searchParams.set("profileVersion", context.profile.versionId);
   url.searchParams.set("realm", context.realm.id);
   url.searchParams.set("standalone", "1");
-  url.searchParams.set("machineId", "director-habbo-runtime");
+  if (context.profile.unbobba) url.searchParams.set("keystoneProfile", "1");
   if (context.settings.versionCheckBuild !== null) {
     url.searchParams.set("versionCheckBuild", String(context.settings.versionCheckBuild));
   }
@@ -407,7 +408,10 @@ class EmbeddedStaticServer {
         : rootKey === "runtime-data"
           ? [join(context.profile.profileRoot, context.profile.paths.runtimeData)]
           : rootKey === "assets"
-            ? [join(context.profile.profileRoot, context.profile.paths.assets)]
+            ? [
+                resolve(context.profile.profileRoot, context.profile.paths.assets),
+                ...(context.profile.unbobba?.furniture ? [context.profile.unbobba.furniture.casts] : []),
+              ]
             : rootKey === "scripts"
               ? [join(context.profile.profileRoot, context.profile.paths.scripts)]
               : [];
@@ -612,6 +616,7 @@ function readRuntimeProfileDetails(profileRoot: string, summary: ClientLibraryPr
     readonly resizablePresentation?: boolean;
     readonly customHotelView?: boolean;
     readonly paths?: RuntimeProfilePaths;
+    readonly unbobba?: { readonly revision: string; readonly furniture?: { readonly casts: string } };
   };
   if (!parsed.paths) throw new Error(`Profile is missing runtime paths: ${profileRoot}`);
   return {
@@ -620,6 +625,7 @@ function readRuntimeProfileDetails(profileRoot: string, summary: ClientLibraryPr
     resizablePresentation: parsed.resizablePresentation === true,
     customHotelView: parsed.customHotelView,
     paths: parsed.paths,
+    ...(parsed.unbobba ? { unbobba: parsed.unbobba } : {}),
   };
 }
 

@@ -564,6 +564,7 @@ async function boot(): Promise<void> {
   const netTextDecoder = new TextDecoder(
     (manifest.director?.version ?? DIRECTOR_11_FILE_VERSION) < DIRECTOR_11_FILE_VERSION ? "windows-1252" : "utf-8",
   );
+  const versionCheckBuildOverride = origins306ClientVersionId(params);
   const movie = new DirectorMovie(
     manifest,
     { log: appendLog },
@@ -649,7 +650,7 @@ async function boot(): Promise<void> {
     {
       bobbaPublicKey: params.get("bobbaPublicKey") ?? undefined,
       tracePackets: params.get("tracePackets") === "1",
-      release306VersionCheckBuild: origins306ClientVersionId(params),
+      ...(versionCheckBuildOverride !== undefined ? { release306VersionCheckBuild: versionCheckBuildOverride } : {}),
       release306VersionCheckClientType: origins306VersionCheckClientTypeOverride(params),
       release306VersionCheckExternalVariablesUrl: origins306VersionCheckExternalVariablesUrlOverride(params),
       machineId: params.get("machineId")?.trim() || params.get("uniqueId")?.trim() || undefined,
@@ -689,6 +690,25 @@ async function boot(): Promise<void> {
   installJavaScriptProxyCompatibility(movie.runtime);
   const wallItemAnywherePlacement = installWallItemAnywhereCompatibility(movie.runtime);
   const floorItemAnywherePlacement = installFloorItemAnywhereCompatibility(movie.runtime);
+  if (params.get("tracePlacement") === "1") {
+    // Trace only handler outcomes, never item data, identifiers or message contents.
+    const watched = new Set(["eventproccontainer", "pickstripentry", "placeitemtoroom", "setitemplacingmode",
+      "startobjectmover", "reloadobjectsprites", "getfurnitureplacementframe", "placefurniture", "commitplace",
+      "placestack", "canchoosecopy", "inspectstack", "refusesclick", "stopobjectmover"]);
+    const invoke = movie.runtime.callHandlerOn.bind(movie.runtime);
+    movie.runtime.callHandlerOn = (instance, name, args) => {
+      if (!watched.has(name.toLowerCase())) return invoke(instance, name, args);
+      try {
+        const result = invoke(instance, name, args);
+        console.info(`[placement] ${name} ${result === 0 ? "zero" : result === 1 ? "one" : "returned"}`);
+        return result;
+      } catch (error) {
+        const feature = error instanceof Error ? /(?:call|method|property) ([a-z]+)\b/i.exec(error.message)?.[1] : undefined;
+        console.info(`[placement] ${name} error ${feature ?? "unknown"}`);
+        throw error;
+      }
+    };
+  }
   let sourcePerfTraceInstalled = false;
   const ensureSourcePerfTrace = (): void => {
     if (sourcePerfTraceInstalled) return;

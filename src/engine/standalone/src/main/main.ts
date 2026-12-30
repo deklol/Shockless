@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, type OpenDialogOptions } from "electron";
 import type {
@@ -12,9 +12,8 @@ import type {
   ImportProgress,
   RelayUpstream,
 } from "../common/types.js";
-import { DEFAULT_RELAY_UPSTREAM_HOST, DEFAULT_RELAY_UPSTREAM_PORT } from "../common/types.js";
 import { appCacheRoot, engineRootForRuntime, portableClientsRoot, standaloneRoot } from "./profilePaths.js";
-import { normalizeHost, normalizePort, SettingsStore } from "./settingsStore.js";
+import { normalizeHost, normalizePort, relayUpstreamTlsFromSettings, SettingsStore } from "./settingsStore.js";
 import { CredentialStore } from "./credentials.js";
 import { ProfileStore } from "./profileStore.js";
 import { ProfileImporter, validateRuntimeReadiness } from "./profileImporter.js";
@@ -25,6 +24,14 @@ import { detectAcceptedVersionCheckBuild } from "./versionCheckBuild.js";
 import { buildUnbobbaProfile, unbobbaStoreState, validateUnbobbaProfileReadiness } from "./unbobbaProfile.js";
 import { defaultProfileScriptCompiler } from "./profilePaths.js";
 import { syncClientPack } from "./clientPack.js";
+import { ensureFurniture } from "./furnitureSync.js";
+import { resolveUnbobbaClient } from "./unbobbaClient.js";
+import { SteamLogin } from "./steamLogin.js";
+import {
+  applyEngineHandshakeLaunchParams,
+  defaultRelayUpstreamFromEnvAndSettings,
+  relayUpstreamForProfile,
+} from "./profileLaunch.js";
 import { spawn } from "node:child_process";
 
 app.setName("ShocklessEngine");
@@ -34,8 +41,10 @@ app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 
 let launcherWindow: BrowserWindow | null = null;
 let gameWindow: BrowserWindow | null = null;
+let gameWindowUsesSteamPreload = false;
 let staticServer: StandaloneStaticServer | null = null;
 const relay = new OriginsRelayController(cacheRoot);
+const steamLogin = new SteamLogin((sender) => sender === gameWindow?.webContents);
 
 function cacheRoot(): string {
   return appCacheRoot(app.getPath("appData"));
@@ -78,23 +87,23 @@ function launcherState(options: { readonly refreshRuntime?: boolean } = {}): Lau
     settings: settingsStore().read(),
     credentialsSaved: credentialStore().hasCredentials(),
     unbobba: unbobbaStoreState(),
-    upstream: relayUpstream(),
+    upstream: launcherUpstreamHint(),
   };
+}
+
+function launcherUpstreamHint(): RelayUpstream {
+  const base = relayUpstream();
+  const activeId = settingsStore().read().activeProfileId;
+  if (!activeId) return base;
+  const profile = profileStore().read(activeId);
+  if (!profile) return base;
+  return relayUpstreamForProfile(profile, clientsRoot(), base);
 }
 
 // The relay's game server: ORIGINS_TCP_HOST/PORT win (dev and smoke runs), then the launcher's
 // Server setting, then the relay's built-in default (Sulake's server).
 function relayUpstream(): RelayUpstream {
-  const envHost = normalizeHost(process.env.ORIGINS_TCP_HOST ?? process.env.BRIDGE_TCP_HOST);
-  const envPort = normalizePort(process.env.ORIGINS_TCP_PORT ?? process.env.BRIDGE_TCP_PORT);
-  if (envHost || envPort) {
-    return { host: envHost ?? DEFAULT_RELAY_UPSTREAM_HOST, port: envPort ?? DEFAULT_RELAY_UPSTREAM_PORT, source: "env" };
-  }
-  const settings = settingsStore().read();
-  if (settings.serverHost) {
-    return { host: settings.serverHost, port: settings.serverPort ?? DEFAULT_RELAY_UPSTREAM_PORT, source: "settings" };
-  }
-  return { host: DEFAULT_RELAY_UPSTREAM_HOST, port: DEFAULT_RELAY_UPSTREAM_PORT, source: "default" };
+  return defaultRelayUpstreamFromEnvAndSettings(settingsStore().read(), normalizeHost, normalizePort);
 }
 
 function refreshProfileRuntime(
@@ -173,6 +182,21 @@ ipcMain.handle("launcher:select-folder", async () => {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
+ipcMain.handle("launcher:pick-tls-file", async () => {
+  const options: OpenDialogOptions = {
+    title: "Select PEM certificate or key",
+    properties: ["openFile"],
+    filters: [
+      { name: "PKCS#12 / PEM", extensions: ["pfx", "p12", "pem", "crt", "cer", "key"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+  };
+  const result = launcherWindow
+    ? await dialog.showOpenDialog(launcherWindow, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+});
+
 ipcMain.handle("launcher:import-profile", async (_event, request: ImportProfileRequest) => {
   const importer = new ProfileImporter({
     cacheRoot: cacheRoot(),
@@ -198,8 +222,33 @@ ipcMain.handle("launcher:import-profile", async (_event, request: ImportProfileR
 });
 
 // Builds a profile from a Keystone client decoded by Unbobba (~/.unbobba/client/origins/<revision>).
-// Progress reuses the import stages: no decompile or bitmap decoding happens on this path.
+async function prepareFurniture(): Promise<void> {
+  const started = Date.now();
+  try {
+    await ensureFurniture((done, total) => {
+      launcherWindow?.webContents.send("launcher:import-progress", {
+        stage: "materialize-bitmaps",
+        state: total && done === total ? "done" : "running",
+        message: total ? `Preparing furniture (${done}/${total})` : "Downloading Keystone furniture index",
+        percent: total ? Math.round(100 * done / total) : 0,
+        elapsedMs: Date.now() - started,
+      } satisfies ImportProgress);
+    });
+  } catch (error) {
+    const choice = await dialog.showMessageBox({
+      type: "warning",
+      message: "Keystone furniture is incomplete. Some items may appear as boxes.",
+      detail: String(error),
+      buttons: ["Continue with cached furniture", "Cancel"],
+      cancelId: 1,
+    });
+    if (choice.response !== 0) throw error;
+  }
+}
+
 ipcMain.handle("launcher:import-unbobba", async (_event, request: ImportUnbobbaRequest) => {
+  resolveUnbobbaClient(request);
+  await prepareFurniture();
   const profile = await importUnbobba(request);
   if (!profile.runtime.ready) throw new Error(profile.runtime.reason ?? "Profile is not ready");
   settingsStore().update({ activeProfileId: profile.id });
@@ -219,7 +268,7 @@ async function importUnbobba(request: ImportUnbobbaRequest): Promise<RuntimeProf
   const stageFor = { resolve: "validate", client: "sanitize", "runtime-data": "index-casts", scripts: "generate-scripts", done: "validate-profile" } as const;
   const percentFor = { resolve: 5, client: 20, "runtime-data": 40, scripts: 70, done: 100 } as const;
   let previous: ImportProgress["stage"] | null = null;
-  for (const skipped of ["projectorrays", "text-fields", "materialize-bitmaps"] as const) {
+  for (const skipped of ["projectorrays", "text-fields"] as const) {
     send(skipped, "skipped", "Not needed: Unbobba already decoded the client", 0);
   }
   const { profile } = await buildUnbobbaProfile({
@@ -292,9 +341,16 @@ ipcMain.handle("launcher:update-settings", (_event, request: UpdateLauncherSetti
     fixedStage: request.fixedStage,
     resizablePresentation: request.resizablePresentation,
     customHotelView: request.customHotelView,
+    steamLogin: request.steamLogin,
     versionCheckBuild: request.versionCheckBuild,
     serverHost: request.serverHost,
     serverPort: request.serverPort,
+    upstreamTls: request.upstreamTls,
+    upstreamTlsPfxPath: request.upstreamTlsPfxPath,
+    upstreamTlsPfxPassword: request.upstreamTlsPfxPassword,
+    upstreamTlsTrustPath: request.upstreamTlsTrustPath,
+    upstreamTlsCertPath: request.upstreamTlsCertPath,
+    upstreamTlsKeyPath: request.upstreamTlsKeyPath,
   });
   return launcherState();
 });
@@ -338,6 +394,7 @@ ipcMain.handle("launcher:clear-cache", () => {
 ipcMain.handle("launcher:play-profile", async (_event, profileId: string) => {
   const store = profileStore();
   const rawProfile = store.read(profileId);
+  if (rawProfile?.unbobba && !rawProfile.pack) await prepareFurniture();
   let profile = rawProfile ? refreshProfileRuntime(store, rawProfile) : null;
   if (!profile) throw new Error(`Unknown profile: ${profileId}`);
   if (profile.unbobba && profile.runtime.stale) {
@@ -353,21 +410,43 @@ ipcMain.handle("launcher:play-profile", async (_event, profileId: string) => {
 });
 
 async function playProfile(profile: RuntimeProfile): Promise<void> {
-  await relay.start(relayUpstream());
+  const settings = settingsStore().read();
+  const useSteam = settings.steamLogin;
+  if (useSteam) {
+    if (!steamLogin.preload) {
+      throw new Error("Steam Login is enabled but the Steam bridge is missing. Run npm run compile in src/engine/standalone.");
+    }
+    await steamLogin.start();
+  } else steamLogin.stop();
+  const baseUpstream = relayUpstream();
+  const upstream = relayUpstreamForProfile(profile, clientsRoot(), baseUpstream);
+  const upstreamTls = relayUpstreamTlsFromSettings(settings);
+  await relay.start(upstream, upstreamTls);
   staticServer ??= new StandaloneStaticServer(cacheRoot(), {
     engineRoot: engineRootForRuntime(),
     profilesRoot: clientsRoot(),
   });
+  staticServer.steamLogin = useSteam;
   const url = await staticServer.start(profile);
   const forceResizable = process.env.ORIGINS_STANDALONE_FORCE_RESIZABLE === "1";
-  const settings = settingsStore().read();
-  const versionCheckBuild = await launchVersionCheckBuild(profile, settings.versionCheckBuild);
+  const manualVersionCheck = settings.versionCheckBuild;
+  const versionCheckBuild =
+    manualVersionCheck !== null
+      ? manualVersionCheck
+      : profile.unbobba
+        ? null
+        : await launchVersionCheckBuild(profile, null);
   const params = new URLSearchParams({
     profile: profile.id,
     profileVersion: profile.versionId,
     standalone: "1",
-    versionCheckBuild: String(versionCheckBuild),
-    machineId: "director-habbo-runtime",
+  });
+  applyEngineHandshakeLaunchParams(params, {
+    profile,
+    settings,
+    profilesRoot: clientsRoot(),
+    versionCheckBuild,
+    useDefaultRelay: baseUpstream.source === "default",
   });
   if (forceResizable || settings.resizablePresentation) {
     params.set("resizablePresentation", "1");
@@ -391,6 +470,11 @@ async function playProfile(profile: RuntimeProfile): Promise<void> {
   // habbo-xl (and any drawRect-scaled entry movie) opens at its presentation size
   const windowSize = fixedStage && profile.presentation ? profile.presentation : { width: 960, height: 540 };
 
+  const wantSteamPreload = Boolean(useSteam && steamLogin.preload);
+  if (gameWindow && !gameWindow.isDestroyed() && gameWindowUsesSteamPreload !== wantSteamPreload) {
+    gameWindow.destroy();
+    gameWindow = null;
+  }
   if (gameWindow && !gameWindow.isDestroyed()) {
     gameWindow.setTitle(title);
     gameWindow.setResizable(resizable);
@@ -412,15 +496,28 @@ async function playProfile(profile: RuntimeProfile): Promise<void> {
         backgroundThrottling: false,
         contextIsolation: true,
         nodeIntegration: false,
+        ...(steamLogin.preload ? { preload: steamLogin.preload } : {}),
       },
     });
+    gameWindowUsesSteamPreload = wantSteamPreload;
+    if (params.get("tracePlacement") === "1") {
+      const logs = join(cacheRoot(), "logs");
+      mkdirSync(logs, { recursive: true });
+      gameWindow.webContents.on("console-message", (_event, _level, message) => {
+        if (/^\[placement\] [a-z]+ (?:zero|one|returned|error [a-z]+)$/i.test(message)) {
+          appendFileSync(join(logs, "placement.log"), `${new Date().toISOString()} ${message}\n`);
+        }
+      });
+    }
     gameWindow.on("closed", () => {
       gameWindow = null;
+      gameWindowUsesSteamPreload = false;
+      steamLogin.stop();
     });
     await gameWindow.loadURL(launchUrl);
   }
 
-  if (settings.rememberCredentials && credentialStore().hasCredentials()) {
+  if (!useSteam && settings.rememberCredentials && credentialStore().hasCredentials()) {
     void injectFastLoginWhenReady(gameWindow, credentialStore().read());
   }
 }
@@ -531,6 +628,7 @@ function closeGameRuntime(): void {
     gameWindow.close();
   }
   gameWindow = null;
+  steamLogin.stop();
   relay.stop();
   staticServer?.stop();
   staticServer = null;

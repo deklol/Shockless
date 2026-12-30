@@ -104,6 +104,7 @@ export interface ClientPackSource {
 }
 
 export interface UnbobbaProfileSource {
+  readonly importerVersion?: number;
   readonly revision: string;
   readonly build: string | null;
   readonly exeSha256: string;
@@ -194,18 +195,49 @@ export interface LauncherSettings {
   readonly fixedStage: boolean;
   readonly resizablePresentation: boolean;
   readonly customHotelView: boolean;
+  /** Offer Steam login in the client, with tickets from the local Steam client. */
+  readonly steamLogin: boolean;
   readonly rememberCredentials: boolean;
   readonly versionCheckBuild: number | null;
   /** Game server the relay connects to (e.g. an emulator); null uses the relay's default. */
   readonly serverHost: string | null;
   readonly serverPort: number | null;
+  /**
+   * mTLS for the relay upstream (private archival servers).
+   * Keystone presents a PKCS#12 client identity; PEM cert/key is an optional fallback.
+   */
+  readonly upstreamTls: boolean;
+  readonly upstreamTlsPfxPath: string | null;
+  /** PKCS#12 container password (same role as Keystone's client identity unlock). */
+  readonly upstreamTlsPfxPassword: string | null;
+  /** PEM trust anchor bundle for server verification (Keystone embeds these). */
+  readonly upstreamTlsTrustPath: string | null;
+  readonly upstreamTlsCertPath: string | null;
+  readonly upstreamTlsKeyPath: string | null;
 }
+
+/** TLS material passed from launcher settings into the origins relay. */
+export type RelayUpstreamTls =
+  | {
+      readonly enabled: true;
+      readonly kind: "pkcs12";
+      readonly pfxPath: string;
+      readonly pfxPassword: string;
+      readonly trustPath: string | null;
+    }
+  | {
+      readonly enabled: true;
+      readonly kind: "pem";
+      readonly certPath: string;
+      readonly keyPath: string;
+      readonly trustPath: string | null;
+    };
 
 /** Where the relay's TCP upstream points, and which source chose it. */
 export interface RelayUpstream {
   readonly host: string;
   readonly port: number;
-  readonly source: "env" | "settings" | "default";
+  readonly source: "env" | "settings" | "profile" | "default";
 }
 
 export interface LauncherState {
@@ -231,9 +263,16 @@ export interface UpdateLauncherSettingsRequest {
   readonly fixedStage?: boolean;
   readonly resizablePresentation?: boolean;
   readonly customHotelView?: boolean;
+  readonly steamLogin?: boolean;
   readonly versionCheckBuild?: number | null;
   readonly serverHost?: string | null;
   readonly serverPort?: number | null;
+  readonly upstreamTls?: boolean;
+  readonly upstreamTlsPfxPath?: string | null;
+  readonly upstreamTlsPfxPassword?: string | null;
+  readonly upstreamTlsTrustPath?: string | null;
+  readonly upstreamTlsCertPath?: string | null;
+  readonly upstreamTlsKeyPath?: string | null;
 }
 
 export interface CredentialsInput {

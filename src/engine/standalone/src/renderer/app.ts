@@ -113,6 +113,9 @@ function render(): void {
     selectedUnbobba = (event.target as HTMLSelectElement).value;
   });
   document.getElementById("save-launch-settings")?.addEventListener("click", () => void saveLaunchSettings());
+  document.querySelectorAll<HTMLButtonElement>("[data-pick-tls]").forEach((button) => {
+    button.addEventListener("click", () => void pickTlsPath(button.dataset.pickTls ?? ""));
+  });
   document.getElementById("save-credentials")?.addEventListener("click", () => void saveCredentials());
   document.getElementById("clear-credentials")?.addEventListener("click", () => void clearCredentials());
   document.querySelectorAll<HTMLButtonElement>("[data-action='play']").forEach((button) => {
@@ -170,7 +173,9 @@ function renderLaunchPanel(profile: RuntimeProfile | null, profiles: RuntimeProf
 function renderSetupPanel(profiles: RuntimeProfile[]): string {
   const settings = state?.settings;
   const activeProfile = profiles.find((profile) => profile.id === settings?.activeProfileId) ?? profiles[0] ?? null;
-  const autoBuildLabel = activeProfile?.versionCheckBuild ? `Auto: ${activeProfile.versionCheckBuild}` : "Auto-detect during import/play";
+  const autoBuildLabel = activeProfile?.unbobba
+    ? "Keystone native build"
+    : activeProfile?.versionCheckBuild ? `Auto: ${activeProfile.versionCheckBuild}` : "Auto-detect during import/play";
   return `
     <div class="panel-heading">
       <span>Setup</span>
@@ -199,13 +204,18 @@ function renderSetupPanel(profiles: RuntimeProfile[]): string {
           <input id="custom-hotelview" type="checkbox" ${settings?.customHotelView ? "checked" : ""} />
           <span>Custom hotelview</span>
         </label>
+        <label class="check" title="Steam must be running and signed in to the account that owns Origins">
+          <input id="steam-login" type="checkbox" ${settings?.steamLogin ? "checked" : ""} />
+          <span>Steam login</span>
+        </label>
       </div>
       <label class="label-block build-field">
         <span>Client Build Override (optional)</span>
         <input id="version-build" type="number" min="1" value="${settings?.versionCheckBuild ?? ""}" placeholder="${escapeHtml(autoBuildLabel)}" />
-        <small class="hint">Leave blank to use the accepted VERSIONCHECK build detected for the imported profile.</small>
+        <small class="hint">Leave blank to use the default build for this client.</small>
       </label>
       ${renderServerField()}
+      ${renderUpstreamTlsField()}
       <div class="button-row">
         <button id="save-launch-settings" class="small-action" ${busy ? "disabled" : ""}>Save Settings</button>
         <button id="import-profile" class="small-action cyan" ${!selectedFolder || busy ? "disabled" : ""}>Import Client</button>
@@ -239,13 +249,68 @@ function renderServerField(): string {
     ? `Set by ORIGINS_TCP_HOST/ORIGINS_TCP_PORT: ${upstream.host}:${upstream.port}.`
     : upstream?.source === "settings"
       ? `Connecting to ${upstream.host}:${upstream.port}.`
-      : `Blank connects to the official server${upstream ? ` (${upstream.host}:${upstream.port})` : ""}.`;
+      : upstream?.source === "profile"
+        ? `From this profile's external_variables: ${upstream.host}:${upstream.port}.`
+        : `Blank connects to the official server${upstream ? ` (${upstream.host}:${upstream.port})` : ""}.`;
   return `
       <label class="label-block build-field">
         <span>Game Server (optional)</span>
         <input id="server-address" value="${escapeHtml(value)}" placeholder="host:port, e.g. 192.168.1.20:30000" ${fromEnv ? "disabled" : ""} />
         <small class="hint">${escapeHtml(hint)}</small>
       </label>`;
+}
+
+function renderUpstreamTlsField(): string {
+  const settings = state?.settings;
+  const pfx = settings?.upstreamTlsPfxPath ?? "";
+  const pfxPassword = settings?.upstreamTlsPfxPassword ?? "";
+  const trust = settings?.upstreamTlsTrustPath ?? "";
+  const cert = settings?.upstreamTlsCertPath ?? "";
+  const key = settings?.upstreamTlsKeyPath ?? "";
+  return `
+      <div class="label-block build-field upstream-tls">
+        <span>Upstream TLS (Origins / Keystone parity)</span>
+        <label class="check">
+          <input id="upstream-tls" type="checkbox" ${settings?.upstreamTls ? "checked" : ""} />
+          <span>mTLS on the relay upstream (TLS socket, then Bobba like the official client)</span>
+        </label>
+        <label class="label-block">
+          <span>Client identity PKCS#12 (.pfx / .p12)</span>
+          <div class="field-row">
+            <input id="upstream-tls-pfx" value="${escapeHtml(pfx)}" placeholder="C:\\path\\to\\client-identity.pfx" />
+            <button type="button" class="small-action" data-pick-tls="upstream-tls-pfx">Browse</button>
+          </div>
+        </label>
+        <label class="label-block">
+          <span>PKCS#12 password</span>
+          <input id="upstream-tls-pfx-password" type="password" value="${escapeHtml(pfxPassword)}" placeholder="Same unlock password Keystone uses for the container" autocomplete="off" />
+        </label>
+        <label class="label-block">
+          <span>Trust anchors (PEM bundle)</span>
+          <div class="field-row">
+            <input id="upstream-tls-trust" value="${escapeHtml(trust)}" placeholder="C:\\path\\to\\trust-anchors.pem" />
+            <button type="button" class="small-action" data-pick-tls="upstream-tls-trust">Browse</button>
+          </div>
+        </label>
+        <details class="tls-advanced">
+          <summary>Advanced: PEM cert + key instead of PKCS#12</summary>
+          <label class="label-block">
+            <span>Certificate (PEM)</span>
+            <div class="field-row">
+              <input id="upstream-tls-cert" value="${escapeHtml(cert)}" placeholder="client.pem" />
+              <button type="button" class="small-action" data-pick-tls="upstream-tls-cert">Browse</button>
+            </div>
+          </label>
+          <label class="label-block">
+            <span>Private key (PEM)</span>
+            <div class="field-row">
+              <input id="upstream-tls-key" value="${escapeHtml(key)}" placeholder="client-key.pem" />
+              <button type="button" class="small-action" data-pick-tls="upstream-tls-key">Browse</button>
+            </div>
+          </label>
+        </details>
+        <small class="hint">Point Game Server at your TLS game port and publish the same host:port in external_variables. Use the client identity your server validates—the same PKCS#12 material as Keystone, not Sulake production keys for live hotels.</small>
+      </div>`;
 }
 
 /** Keystone clients decoded by Unbobba: pick a revision + entry movie (habbo / habbo-xl). */
@@ -261,7 +326,7 @@ function renderUnbobbaPicker(): string {
           store.selected?.revision === revision.revision &&
           (store.selected.entryMovie ?? "") === movie.name);
       const label = `${revision.revision} · ${movie.name} ${movie.displayWidth}x${movie.displayHeight}`;
-      const title = `${revision.build ?? revision.revision}, VERSIONCHECK ${revision.versionCheck ?? "unknown"}, imported ${revision.importedAt.slice(0, 10)}`;
+      const title = `${revision.build ?? revision.revision}, Lingo VERSIONCHECK ${revision.versionCheck ?? "unknown"}, imported ${revision.importedAt.slice(0, 10)}`;
       return `<option value="${escapeHtml(value)}" title="${escapeHtml(title)}" ${isSelected ? "selected" : ""}>${escapeHtml(label)}</option>`;
     }),
   );
@@ -565,9 +630,37 @@ function currentLaunchSettings(): LaunchSettingsDraft {
     fixedStage: checked("fixed-stage", saved?.fixedStage ?? true),
     resizablePresentation: checked("resizable-presentation", saved?.resizablePresentation ?? false),
     customHotelView: checked("custom-hotelview", saved?.customHotelView ?? false),
+    steamLogin: checked("steam-login", saved?.steamLogin ?? false),
     versionCheckBuild: versionBuildValue(saved?.versionCheckBuild ?? null),
     ...serverAddressValue(saved?.serverHost ?? null, saved?.serverPort ?? null),
+    upstreamTls: checked("upstream-tls", saved?.upstreamTls ?? false),
+    upstreamTlsPfxPath: tlsPathValue("upstream-tls-pfx", saved?.upstreamTlsPfxPath ?? null),
+    upstreamTlsPfxPassword: passwordValue("upstream-tls-pfx-password", saved?.upstreamTlsPfxPassword ?? null),
+    upstreamTlsTrustPath: tlsPathValue("upstream-tls-trust", saved?.upstreamTlsTrustPath ?? null),
+    upstreamTlsCertPath: tlsPathValue("upstream-tls-cert", saved?.upstreamTlsCertPath ?? null),
+    upstreamTlsKeyPath: tlsPathValue("upstream-tls-key", saved?.upstreamTlsKeyPath ?? null),
   };
+}
+
+function passwordValue(elementId: string, fallback: string | null): string | null {
+  const input = document.getElementById(elementId) as HTMLInputElement | null;
+  if (!input) return fallback;
+  return input.value;
+}
+
+function tlsPathValue(elementId: string, fallback: string | null): string | null {
+  const input = document.getElementById(elementId) as HTMLInputElement | null;
+  if (!input) return fallback;
+  const raw = input.value.trim();
+  return raw.length > 0 ? raw : null;
+}
+
+async function pickTlsPath(targetId: string): Promise<void> {
+  if (!targetId || !api.pickTlsFile) return;
+  const picked = await api.pickTlsFile();
+  if (!picked) return;
+  const input = document.getElementById(targetId) as HTMLInputElement | null;
+  if (input) input.value = picked;
 }
 
 function serverAddressValue(
@@ -696,16 +789,24 @@ function previewApi() {
       fixedStage: true,
       resizablePresentation: false,
       customHotelView: false,
+      steamLogin: false,
       rememberCredentials: false,
       versionCheckBuild: null,
       serverHost: null,
       serverPort: null,
+      upstreamTls: false,
+      upstreamTlsPfxPath: null,
+      upstreamTlsPfxPassword: null,
+      upstreamTlsTrustPath: null,
+      upstreamTlsCertPath: null,
+      upstreamTlsKeyPath: null,
     },
     credentialsSaved: false,
   };
   return {
     getState: async () => previewState,
     selectFolder: async () => "F:\\compiled\\320",
+    pickTlsFile: async () => null,
     importProfile: async () => previewState,
     importUnbobba: async () => previewState,
     syncClientPack: async () => previewState,

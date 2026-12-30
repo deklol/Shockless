@@ -11,6 +11,7 @@ import type {
 export interface StandaloneApi {
   getState(): Promise<LauncherState>;
   selectFolder(): Promise<string | null>;
+  pickTlsFile(): Promise<string | null>;
   importProfile(request: ImportProfileRequest): Promise<LauncherState>;
   /** Build a profile from a Keystone client decoded by Unbobba (~/.unbobba/client/origins). */
   importUnbobba(request: ImportUnbobbaRequest): Promise<LauncherState>;

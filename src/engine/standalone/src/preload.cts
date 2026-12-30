@@ -13,6 +13,7 @@ const { contextBridge, ipcRenderer } = require("electron") as typeof import("ele
 contextBridge.exposeInMainWorld("standalone", {
   getState: () => ipcRenderer.invoke("launcher:get-state") as Promise<LauncherState>,
   selectFolder: () => ipcRenderer.invoke("launcher:select-folder") as Promise<string | null>,
+  pickTlsFile: () => ipcRenderer.invoke("launcher:pick-tls-file") as Promise<string | null>,
   importProfile: (request: ImportProfileRequest) =>
     ipcRenderer.invoke("launcher:import-profile", request) as Promise<LauncherState>,
   importUnbobba: (request: ImportUnbobbaRequest) =>

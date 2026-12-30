@@ -181,6 +181,7 @@ export function ImporterWorkspace({
           ) : null}
         </div>
       </section>
+      {engineLaunch?.status === "error" && <div role="alert">{engineLaunch.message}</div>}
       {showUpdateCallout ? (
         <button type="button" className={`importer-update-callout update-${updateState.status}`} onClick={onOpenUpdates}>
           <Download size={15} />

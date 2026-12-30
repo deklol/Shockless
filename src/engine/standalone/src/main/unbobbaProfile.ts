@@ -38,6 +38,7 @@ import {
 
 /** Where a furniture member's files are: its bundle's directory and member number there. */
 type MemberSource = { dir: string; id: number };
+const KEYSTONE_IMPORTER_VERSION = 3;
 type KeystoneBitmap = {
   source?: MemberSource;
   id: number;
@@ -51,7 +52,7 @@ type KeystoneBitmap = {
   paletteName?: string;
   ink8AlphaPolicy?: string;
 };
-type KeystoneMember = { id: number; name: string; type: string; files?: Record<string, unknown>; kind?: string; source?: MemberSource };
+type KeystoneMember = { id: number; name: string; type: string; files?: Record<string, unknown>; kind?: string; source?: MemberSource; text?: string };
 type KeystonePalette = { id: number; name: string; colors: [number, number, number][] };
 type KeystoneShape = { number: number; name: string; type: string; [k: string]: unknown };
 type KeystoneTable = {
@@ -110,7 +111,7 @@ export async function buildUnbobbaProfile(options: BuildUnbobbaProfileOptions): 
   const furniture = readUnbobbaFurniture();
   const counts = writeRuntimeData(client, versionId, join(profileRoot, "runtime-data"), furniture);
   progress("client", "Writing client files");
-  writeClientFiles(client, join(profileRoot, "client"));
+  writeClientFiles(client, join(profileRoot, "client"), furniture !== null);
   progress("scripts", "Compiling scripts from Keystone ASTs");
   await options.compileScripts([
     "--keystone-scripts", client.paths.scripts,
@@ -159,6 +160,7 @@ export async function buildUnbobbaProfile(options: BuildUnbobbaProfileOptions): 
     sourceFingerprint: `unbobba:${client.manifest.exeSha256}:${entryMovie}`,
     presentation: { width: client.entryMovie.display.width, height: client.entryMovie.display.height },
     unbobba: {
+      importerVersion: KEYSTONE_IMPORTER_VERSION,
       revision: client.revision,
       build: client.manifest.build,
       exeSha256: client.manifest.exeSha256,
@@ -247,6 +249,7 @@ export function unbobbaProfileStaleness(profile: RuntimeProfile, home?: string):
   if (profile.runtimeDataSchemaVersion !== PROFILE_RUNTIME_DATA_SCHEMA_VERSION) {
     return `runtime-data schema ${profile.runtimeDataSchemaVersion ?? "none"} -> ${PROFILE_RUNTIME_DATA_SCHEMA_VERSION}`;
   }
+  if (source.importerVersion !== KEYSTONE_IMPORTER_VERSION) return "Keystone cast importer changed";
   return null;
 }
 
@@ -254,7 +257,7 @@ export function unbobbaProfileStaleness(profile: RuntimeProfile, home?: string):
 function furnitureStamp(furniture: UnbobbaFurniture | null): string | null {
   if (!furniture) return null;
   const entries = Object.entries(furniture.manifest.bundles).map(([k, b]) => `${k}:${b.sha256}`).sort();
-  return createHash("sha256").update(entries.join("\n")).digest("hex").slice(0, 16);
+  return createHash("sha256").update("merged-aliases-v1\n").update(entries.join("\n")).digest("hex").slice(0, 16);
 }
 
 /** The Unbobba store as the launcher shows it. Never throws: a broken store becomes `error`. */
@@ -315,7 +318,7 @@ function writeRuntimeData(
     const table = JSON.parse(readFileSync(file, "utf8")) as KeystoneTable;
     tables.set(table.bundle.cast.key.toLowerCase(), { dir, root: client.paths.casts, table });
   }
-  const furni = furnitureTables(client, furniture);
+  const furni = furnitureTables(client.paths.client, furniture, new Set(tables.keys()));
   for (const [key, table] of furni.tables) {
     if (!tables.has(key)) tables.set(key, { dir: "", root: furniture?.casts ?? "", table });
   }
@@ -402,9 +405,17 @@ function writeRuntimeData(
     if (otherEntryMovies.has(key)) continue;
     const castName = castNameFor(table.bundle.cast.key);
     const castOrder = ++order;
+    const paletteMembers = new Set<string>();
     for (const f of table.bundle.members.fields ?? []) {
       const file = join(root, f.source?.dir ?? dir, "text", `${f.source?.id ?? f.id}.txt`);
-      const record = { castOrder, castName, member: f.id, memberName: f.name, memberType: f.type, text: existsSync(file) ? readText(file) : "" };
+      const record = { castOrder, castName, member: f.id, memberName: f.name, memberType: f.type, text: f.text ?? (existsSync(file) ? readText(file) : "") };
+      // Window pieces duplicate the member image and set paletteRef on the
+      // copy. Preserve its indices even when the source uses systemMac.
+      if (/\.(window|visual)$/i.test(f.name)) {
+        for (const match of record.text.matchAll(/#member:\s*"([^"]+)"[^\r\n]*?#palette:\s*"[^"]+"/gi)) {
+          paletteMembers.add(match[1]!.toLowerCase());
+        }
+      }
       (castName === INTERNAL ? internalFields : externalFields).push(record);
     }
     for (const b of table.bundle.members.bitmaps ?? []) {
@@ -413,6 +424,12 @@ function writeRuntimeData(
       const ink: Record<string, string> = {};
       for (const k of Object.keys(b.files.ink ?? {})) ink[k] = `${base}.ink${k}.png`;
       const palette = b.paletteName ? paletteSlotByName.get(b.paletteName.toLowerCase()) : undefined;
+      // Several floor indices share the same RGB value in the export palette
+      // but differ in the selected room palette. PNGs lose those distinctions.
+      const colors = b.paletteName && (/^floor_/i.test(b.paletteName) || paletteMembers.has(b.name.toLowerCase()))
+        ? paletteDoc.palettes[b.paletteName.toLowerCase()] : undefined;
+      const indexFile = join(root, `${base}.idx`);
+      const indices = colors && b.files.idx && b.bitDepth === 8 && existsSync(indexFile) ? readFileSync(indexFile) : null;
       if (b.paletteName && !palette && !paletteDoc.palettes[b.paletteName.toLowerCase()]) unknownPalettes += 1;
       bitmapAssets.push({
         castOrder,
@@ -423,6 +440,9 @@ function writeRuntimeData(
         height: b.height,
         regPoint: { x: b.regPoint[0], y: b.regPoint[1] },
         pngPath: `${base}.png`,
+        ...(indices && colors && indices.length === b.width * b.height
+          ? { paletteIndexData: indices.toString("base64"), paletteColors: colors.map(rgbInt) }
+          : {}),
         ...(Object.keys(ink).length ? { inkAssetPaths: ink } : {}),
         ...(b.bitDepth !== undefined ? { bitDepth: b.bitDepth } : {}),
         ...(b.paletteName ? { paletteName: b.paletteName } : {}),
@@ -468,12 +488,13 @@ function writeRuntimeData(
 type CastIndex = { furniCasts?: Record<string, { classes: Record<string, unknown> }> };
 
 /** The client's furniture cast names (cast-index.json furniCasts), assembled from the furniture store. */
-function furnitureTables(
-  client: UnbobbaClient,
+export function furnitureTables(
+  clientRoot: string,
   furniture: UnbobbaFurniture | null,
+  existing: ReadonlySet<string>,
 ): { tables: Map<string, KeystoneTable>; bundles: number; missing: number } {
   const tables = new Map<string, KeystoneTable>();
-  const indexFile = join(client.paths.client, "client-data", "cast-index.json");
+  const indexFile = join(clientRoot, "client-data", "cast-index.json");
   if (!furniture || !existsSync(indexFile)) return { tables, bundles: 0, missing: 0 };
   const furniCasts = (JSON.parse(readFileSync(indexFile, "utf8")) as CastIndex).furniCasts ?? {};
   const { classes, bundles } = furniture.manifest;
@@ -486,19 +507,34 @@ function furnitureTables(
     return bundleTables.get(key)!;
   };
   let missing = 0;
+  const groups = new Map<string, Set<string>>();
+  const assigned = new Set<string>();
   for (const [castName, def] of Object.entries(furniCasts)) {
-    const keys: string[] = [];
+    // Script-bearing client casts (e.g. hh_farming) must keep their original member numbers.
+    if (existing.has(castName.toLowerCase())) continue;
+    const keys = new Set<string>();
     for (const cls of Object.keys(def.classes)) {
       const lower = cls.toLowerCase();
       const key = bundles[lower] ? lower : classes[lower];
-      if (key && !keys.includes(key)) keys.push(key);
+      if (key) {
+        keys.add(key);
+        assigned.add(key);
+      }
     }
+    groups.set(castName, keys);
+  }
+  // The live furniture catalog can be newer than the installed movie's cast index.
+  const extra = Object.keys(bundles).filter(key => !assigned.has(key)).sort();
+  groups.set(EXTRA_FURNITURE_CAST, new Set(extra));
+  for (const [castName, keys] of groups) {
     const members: Required<Pick<KeystoneTable["bundle"]["members"], "bitmaps" | "fields" | "palettes">> = {
       bitmaps: [],
       fields: [],
       palettes: [],
     };
     let next = 0;
+    const aliases: string[] = [];
+    let aliasMember: KeystoneMember | undefined;
     for (const key of keys) {
       const table = bundleTable(key);
       if (!table) {
@@ -510,9 +546,23 @@ function furnitureTables(
       const id = (old: number) => renumber.get(old) ?? (renumber.set(old, ++next), next);
       const m = table.bundle.members;
       for (const b of m.bitmaps ?? []) members.bitmaps.push({ ...b, id: id(b.id), source: { dir, id: b.id } });
-      for (const f of m.fields ?? []) members.fields.push({ ...f, id: id(f.id), source: { dir, id: f.id } });
+      for (const f of m.fields ?? []) {
+        // Director looks up one field by name per cast. Keep every bundle's
+        // direction and mirroring rules in that field, preserving trailing '*'.
+        if (f.name.toLowerCase() === "memberalias.index") {
+          const file = join(furniture.casts, dir, "text", `${f.id}.txt`);
+          if (existsSync(file)) aliases.push(readText(file).trim());
+          if (!aliasMember) {
+            aliasMember = { ...f, id: id(f.id), name: "memberalias.index" };
+            members.fields.push(aliasMember);
+          }
+        } else {
+          members.fields.push({ ...f, id: id(f.id), source: { dir, id: f.id } });
+        }
+      }
       for (const p of m.palettes ?? []) members.palettes.push({ ...p, id: id(p.id) });
     }
+    if (aliasMember) aliasMember.text = aliases.join("\r");
     tables.set(castName.toLowerCase(), { assets: [], bundle: { cast: { key: castName }, members } });
   }
   return { tables, bundles: [...bundleTables.values()].filter(Boolean).length, missing };
@@ -520,7 +570,9 @@ function furnitureTables(
 
 // --- client files --------------------------------------------------------------------------
 
-function writeClientFiles(client: UnbobbaClient, clientOut: string): void {
+const EXTRA_FURNITURE_CAST = "hh_furni_keystone";
+
+function writeClientFiles(client: UnbobbaClient, clientOut: string, hasFurniture: boolean): void {
   mkdirSync(clientOut, { recursive: true });
   const configDir = join(client.paths.client, "client-data", "config");
   for (const name of existsSync(configDir) ? readdirSync(configDir) : []) {
@@ -568,7 +620,20 @@ function writeClientFiles(client: UnbobbaClient, clientOut: string): void {
   for (const c of movie.casts) if (c.fileName) stubs.add(c.fileName);
   const indexFile = join(client.paths.client, "client-data", "cast-index.json");
   if (existsSync(indexFile)) {
-    for (const name of Object.keys((JSON.parse(readFileSync(indexFile, "utf8")) as CastIndex).furniCasts ?? {})) stubs.add(`${name}.cct`);
+    const names = Object.keys((JSON.parse(readFileSync(indexFile, "utf8")) as CastIndex).furniCasts ?? {});
+    if (hasFurniture) names.push(EXTRA_FURNITURE_CAST);
+    for (const name of names) stubs.add(`${name}.cct`);
+    if (hasFurniture && existsSync(variablesFile)) {
+      const text = readFileSync(variablesFile, "utf8");
+      const entries = [...text.matchAll(/^cast\.entry\.(\d+)=(.+)$/gim)];
+      const loaded = new Set(entries.map(m => m[2]!.trim().toLowerCase()));
+      let last = Math.max(0, ...entries.map(m => Number(m[1])));
+      const additions = names.filter(n => n.startsWith("hh_furni_") && !loaded.has(n.toLowerCase()));
+      if (last && additions.length) {
+        const lines = additions.map(name => `cast.entry.${++last}=${name}`);
+        writeFileSync(variablesFile, [text.trimEnd(), ...lines, ""].join("\n"), "utf8");
+      }
+    }
   }
   for (const name of stubs) {
     const file = join(clientOut, name);

@@ -600,7 +600,11 @@ export class CastRegistry {
       const type = preserveExistingIdentity
         ? (existingType || "unknown")
         : (incomingType || existingType || "unknown");
-      const name = preserveExistingIdentity ? existingName : (incomingName || existingName);
+      // Keystone can reuse a bitmap slot for an unnamed movie script. Borrowing
+      // the bitmap name here prevents addBitmapAliasMembers from indexing its pixels.
+      const name = preserveExistingIdentity ? existingName
+        : preserveIncomingIdentity && incomingType === "script" ? incomingName
+        : (incomingName || existingName);
       syntheticMembers.set(entry.member, {
         ...existing,
         number: entry.member,
@@ -964,6 +968,12 @@ export class CastRegistry {
       matches.filter((candidate) => CastRegistry.normalizeCastName(candidate.castName) === castKey);
     const bestIn = (candidates: CastMember[]): CastMember | null => {
       if (candidates.length === 0) return null;
+      // A cast can include a palette placeholder and a separate populated
+      // member with the same name. Keep numeric lookups unchanged.
+      if (this.isColorlessPalette(candidates[0]!)) {
+        const populated = candidates.find(member => this.isUsablePalette(member));
+        if (populated) return populated;
+      }
       return (
         candidates.find(
           (candidate) =>

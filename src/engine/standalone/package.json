@@ -13,8 +13,10 @@
     "build:engine": "npm --prefix .. run build",
     "build:main": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
+    "build:furniture": "node scripts/build-furniture.mjs",
     "build:profile-compiler": "node scripts/build-profile-compiler.mjs",
-    "compile": "npm run build:engine && npm run build:profile-compiler && npm run typecheck && npm run build:main && npm run build:renderer",
+    "build:steam-login": "node scripts/build-steam-login.mjs",
+    "compile": "npm run build:engine && npm run build:furniture && npm run build:profile-compiler && npm run build:steam-login && npm run typecheck && npm run build:main && npm run build:renderer",
     "standalone:dev": "npm run compile && electron dist/main/main/main.js",
     "standalone:dir": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 dir",
     "standalone:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 nsis",
@@ -50,6 +52,10 @@
       {
         "from": "resources/projectorrays",
         "to": "projectorrays"
+      },
+      {
+        "from": "resources/steam",
+        "to": "steam"
       },
       {
         "from": "resources/relay",

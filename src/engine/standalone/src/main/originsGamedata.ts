@@ -32,6 +32,17 @@ export function clientVersionIdFromExternalVariables(text: string): number | nul
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+export function gameConnectionFromExternalVariables(text: string): { readonly host: string; readonly port: number } | null {
+  const lines = splitVariableLines(text);
+  const keys = variableKeyIndex(lines);
+  const host = valueForKey(lines, keys, "connection.info.host");
+  const portText = valueForKey(lines, keys, "connection.info.port");
+  if (!host || !portText || !/^\d+$/.test(portText)) return null;
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  return { host, port };
+}
+
 function splitVariableLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/).filter((line, index, all) => line.length > 0 || index < all.length - 1);
 }

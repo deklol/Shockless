@@ -817,6 +817,39 @@ describe("Director cast members", () => {
     expect(members.find((40 << 16) | 2, null)).toBe(variableIndex);
   });
 
+  it("keeps the right wall bitmap and its poster anchor when an unnamed movie script shares its slot", () => {
+    const castName = "hh_room_private";
+    const memberName = "right_wallpart_1_a_0_2_0";
+    const members = new CastRegistry({
+      movie: { casts: [] },
+      textFields: [],
+      bitmaps: [{
+        castName, castOrder: 46, member: 28, memberName, width: 32, height: 133,
+        regPoint: { x: 0, y: 116 }, pngPath: "wall.png",
+      }],
+      externalMembers: [{ castName, member: 28, memberName: "", memberType: "script" }],
+    }, "/assets/");
+    members.loadCast(castName);
+    expect(members.find((46 << 16) | 28, null)?.type).toBe("script");
+    const wall = members.find(memberName, null);
+    expect(wall?.bitmap?.pngUrl).toBe("/assets/wall.png");
+    expect(wall?.regY).toBe(116);
+    expect(members.find(wall!.slotNumber, null)).toBe(wall);
+  });
+
+  it("uses the populated Navigator palette for named lookups within a cast", () => {
+    const castName = "hh_navigator";
+    const memberName = "nav_ui_palette";
+    const members = new CastRegistry({
+      movie: { casts: [] }, bitmaps: [], textFields: [],
+      externalMembers: [18, 353].map(member => ({ castName, member, memberName, memberType: "palette" })),
+      palettes: [{ castName, member: 353, memberName, colors: [0xffffff, 0xdadada] }],
+    }, "/assets/");
+    members.loadCast(castName);
+    expect(members.find(memberName, null)?.number).toBe(353);
+    expect(members.find(18, castName)?.number).toBe(18);
+  });
+
   it("indexes synthesized external script members by name and slot", () => {
     const members = new CastRegistry(
       {

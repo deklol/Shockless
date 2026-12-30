@@ -55,7 +55,7 @@ export function parseSteamBridgeFrame(
 
 function steamBridgeFailureMessage(reason: number): string {
   switch (reason) {
-    case 1: return "Steam bridge must run as a 32-bit process.";
+    case 1: return "Steam bridge does not match the installed Steam API (32-bit or 64-bit).";
     case 2: return "Steam API installation is unavailable.";
     case 3: return "Steam API could not be loaded.";
     case 4: return "Steam is not running or rejected initialization.";

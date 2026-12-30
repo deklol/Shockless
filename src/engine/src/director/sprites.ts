@@ -35,6 +35,7 @@ export class SpriteChannel implements LingoObjectLike {
   /** sprite.color / sprite.bgColor tint values (rgb color objects). */
   color: LingoValue = 0;
   bgColor: LingoValue = 0;
+  furnitureFinish: LingoValue = "";
   cursor: unknown = 0;
   id: LingoValue = 0;
   name = "";
@@ -76,6 +77,7 @@ export class SpriteChannel implements LingoObjectLike {
     this.editable = 0;
     this.color = 0;
     this.bgColor = 0;
+    this.furnitureFinish = "";
     this.cursor = 0;
     this.id = 0;
     this.name = "";

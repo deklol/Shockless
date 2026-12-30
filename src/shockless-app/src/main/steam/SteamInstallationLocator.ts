@@ -1,17 +1,20 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, normalize, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
 import { ORIGINS_STEAM_APP_ID } from "../../shared/steam.js";
 import { parseValveKeyValues, valveObject, valveString, valveValue } from "./ValveKeyValues.js";
 
 const execFileAsync = promisify(execFile);
 
+export type SteamApiArchitecture = "x86" | "x64";
+
 export interface SteamOriginsInstallation {
   readonly steamRoot: string;
   readonly libraryRoot: string;
   readonly gameRoot: string;
   readonly steamApiPath: string;
+  readonly architecture: SteamApiArchitecture;
 }
 
 export async function locateSteamOriginsInstallation(): Promise<SteamOriginsInstallation> {
@@ -27,17 +30,38 @@ export async function locateSteamOriginsInstallation(): Promise<SteamOriginsInst
     const installDir = valveString(valveValue(appState, "installdir"))?.trim();
     if (!installDir || installDir.includes("..") || /[\\/:*?"<>|]/.test(installDir)) continue;
     const gameRoot = join(libraryRoot, "steamapps", "common", installDir);
-    const steamApiPath = join(gameRoot, "Xtras", "steam_api.dll");
-    if (!existsSync(steamApiPath)) continue;
-    assertX86PortableExecutable(steamApiPath);
+    const steamApiPath = findOriginsSteamApi(gameRoot);
+    if (!steamApiPath) continue;
+    const architecture = steamApiArchitecture(steamApiPath);
     return {
       steamRoot: canonicalPath(steamRoot),
       libraryRoot: canonicalPath(libraryRoot),
-      gameRoot: canonicalPath(gameRoot),
+      gameRoot: canonicalPath(architecture === "x64" ? dirname(steamApiPath) : gameRoot),
       steamApiPath: canonicalPath(steamApiPath),
+      architecture,
     };
   }
   throw new Error("Habbo Hotel: Origins is not installed in a registered Steam library.");
+}
+
+/**
+ * The Steam API an Origins install ships: Xtras/steam_api.dll (Shockwave client, 32-bit), or
+ * steam_api64.dll beside habbo_client.exe (Keystone, 64-bit), which may be one folder down.
+ */
+export function findOriginsSteamApi(gameRoot: string): string | null {
+  const shockwave = join(gameRoot, "Xtras", "steam_api.dll");
+  if (existsSync(shockwave)) return shockwave;
+  let folders: string[] = [];
+  try {
+    folders = readdirSync(gameRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  } catch {
+    return null;
+  }
+  for (const folder of [gameRoot, ...folders.map((name) => join(gameRoot, name))]) {
+    const keystone = join(folder, "steam_api64.dll");
+    if (existsSync(keystone) && existsSync(join(folder, "habbo_client.exe"))) return keystone;
+  }
+  return null;
 }
 
 export function steamLibraryRoots(steamRoot: string): readonly string[] {
@@ -87,7 +111,7 @@ async function locateSteamRoot(): Promise<string> {
   throw new Error("Steam installation was not found in the Windows registry.");
 }
 
-function assertX86PortableExecutable(filePath: string): void {
+export function steamApiArchitecture(filePath: string): SteamApiArchitecture {
   const bytes = readFileSync(filePath);
   if (bytes.length < 0x40 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) {
     throw new Error("Installed Steam API is not a valid Windows executable image.");
@@ -96,9 +120,10 @@ function assertX86PortableExecutable(filePath: string): void {
   if (peOffset + 6 > bytes.length || bytes.toString("ascii", peOffset, peOffset + 4) !== "PE\0\0") {
     throw new Error("Installed Steam API has an invalid PE header.");
   }
-  if (bytes.readUInt16LE(peOffset + 4) !== 0x014c) {
-    throw new Error("Installed Steam API is not the required 32-bit build.");
-  }
+  const machine = bytes.readUInt16LE(peOffset + 4);
+  if (machine === 0x014c) return "x86";
+  if (machine === 0x8664) return "x64";
+  throw new Error("Installed Steam API is neither a 32-bit nor a 64-bit x86 build.");
 }
 
 function canonicalPath(path: string): string {

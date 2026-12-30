@@ -336,7 +336,7 @@ export class MultiSessionManager {
     readonly error?: string;
   }> {
     const profile = this.options.library.selectedProfile();
-    if (!profile?.ready || !profile.profileRoot) return { build: null, updated: false, tried: [] };
+    if (!profile?.ready || !profile.profileRoot || profile.isUnbobba) return { build: null, updated: false, tried: [] };
     const settings = readShocklessSettings(this.options.appDataPath);
     const settingBuild = settings.activeProfileId === profile.id ? settings.versionCheckBuild : null;
     const detected = await detectAcceptedVersionCheckBuild({
@@ -1640,7 +1640,8 @@ export class MultiSessionManager {
 
   private async startClientRuntime(client: ManagedClient, options: { readonly loadHiddenWindow: boolean }): Promise<EngineLaunchState> {
     const selectedProfile = this.options.library.selectedProfile();
-    if (selectedProfile?.profileRoot) await ensureProfileAudioCurrent(selectedProfile.profileRoot);
+    // Unbobba supplies decoded casts. The Director sound extractor expects raw movie resources.
+    if (selectedProfile?.profileRoot && !selectedProfile.isUnbobba) await ensureProfileAudioCurrent(selectedProfile.profileRoot);
     await this.repairSelectedVersionCheckBuild();
     const launch = await client.embed.start();
     client.lastLaunch = launch;
