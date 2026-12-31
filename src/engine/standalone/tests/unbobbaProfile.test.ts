@@ -91,7 +91,7 @@ it("combines furniture aliases per cast and retains new and shadowed bundles", t
     writeFileSync(join(dir, "text", "4.txt"), `${key}_2=${key}_0*\r`);
     return [key, { cast, revision: 1, sha256: key, members: 1 }];
   }));
-  const manifest = { format: "unbobba-furniture", version: 1, game: "origins", indexFetchedAt: null, classes: {}, bundles };
+  const manifest = { format: "unbobba-furniture" as const, version: 1 as const, game: "origins", indexFetchedAt: null, classes: {}, bundles };
   const result = furnitureTables(root, { manifest, casts: root }, new Set(["hh_farming"]));
   assert.equal(result.bundles, 4);
   assert.equal(result.tables.has("hh_farming"), false);

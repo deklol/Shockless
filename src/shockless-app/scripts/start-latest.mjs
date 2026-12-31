@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { listUnbobbaRevisions } from "../../engine/standalone/dist/main/main/unbobbaClient.js";
+import { importSteamClient } from "../../engine/standalone/dist/main/main/unbobbaImport.js";
 import { buildUnbobbaProfile, unbobbaProfileId, validateUnbobbaProfileReadiness } from "../../engine/standalone/dist/main/main/unbobbaProfile.js";
 
 const app = resolve(import.meta.dirname, "..");
@@ -36,8 +37,12 @@ if (existsSync(exe)) {
   const hash = createHash("sha256").update(readFileSync(exe)).digest("hex");
   if (!listUnbobbaRevisions().some(m => m.exeSha256 === hash && m.counts.scripts && !Object.keys(m.failed).length)) {
     console.log("Preparing the updated Steam client with Unbobba...");
-    const cwd = resolve(app, "../../../unbobba");
-    execFileSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "src/cli.ts", "import", steam, "--lingo"], { cwd, stdio: "inherit" });
+    let shown = -10;
+    await importSteamClient((message, percent) => {
+      if (percent < shown + 10) return;
+      shown = percent;
+      console.log(`  ${percent}% ${message}`);
+    }, { client: steam });
     latest = newest();
     if (!latest || latest.exeSha256 !== hash) throw Error("No complete new import found for the Steam client.");
   }

@@ -13,6 +13,8 @@ export interface StandaloneApi {
   selectFolder(): Promise<string | null>;
   pickTlsFile(): Promise<string | null>;
   importProfile(request: ImportProfileRequest): Promise<LauncherState>;
+  /** Decode the Steam install of Origins and build a profile from it. */
+  importSteamClient(): Promise<LauncherState>;
   /** Build a profile from a Keystone client decoded by Unbobba (~/.unbobba/client/origins). */
   importUnbobba(request: ImportUnbobbaRequest): Promise<LauncherState>;
   syncClientPack(request: SyncClientPackRequest): Promise<LauncherState>;

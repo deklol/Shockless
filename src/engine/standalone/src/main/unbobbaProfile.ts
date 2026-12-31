@@ -204,7 +204,7 @@ export function validateUnbobbaProfileReadiness(profileRoot: string, profile: Ru
   if (missingFiles.length) {
     reason = existsSync(assets)
       ? `${missingFiles.length} profile file(s) missing; rebuild the profile`
-      : `Unbobba store revision missing (${assets}); re-run unbobba import`;
+      : `Unbobba store revision missing (${assets}); import it again with From Steam`;
   } else {
     const scripts = JSON.parse(readFileSync(scriptManifest, "utf8")) as { scriptCount?: number; failureCount?: number };
     if (!scripts.scriptCount || scripts.failureCount) reason = `scripts: ${scripts.scriptCount ?? 0} compiled, ${scripts.failureCount ?? "?"} failed`;

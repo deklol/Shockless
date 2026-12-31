@@ -163,7 +163,7 @@ export function resolveUnbobbaClient(
   if (!revision) {
     throw new Error(
       `No Unbobba client selected: ${join(unbobbaClientsRoot(home), "selected-client.json")} not found. ` +
-        "Run `unbobba import` on a Keystone client (e.g. the Steam install), or `unbobba select <revision>`.",
+        "Click From Steam in the launcher to import the Steam install.",
     );
   }
   const manifest = readUnbobbaRevision(revision, home);

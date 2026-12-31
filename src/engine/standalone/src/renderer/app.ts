@@ -107,6 +107,7 @@ function render(): void {
   document.getElementById("clear-cache")?.addEventListener("click", () => void clearCache());
   document.getElementById("choose-folder")?.addEventListener("click", () => void chooseFolder());
   document.getElementById("import-profile")?.addEventListener("click", () => void importProfile());
+  document.getElementById("import-steam-client")?.addEventListener("click", () => void importSteamClient());
   document.getElementById("import-unbobba")?.addEventListener("click", () => void importUnbobba());
   document.getElementById("sync-client-pack")?.addEventListener("click", () => void syncClientPackFromHotel());
   document.getElementById("unbobba-client")?.addEventListener("change", (event) => {
@@ -336,9 +337,10 @@ function renderUnbobbaPicker(): string {
       <span>Keystone Client (Unbobba)</span>
       <div class="field-row">
         <select id="unbobba-client" ${empty || busy ? "disabled" : ""}>
-          ${empty ? `<option>${escapeHtml(store.error ?? `None imported: run unbobba import (${store.clientsRoot})`)}</option>` : options.join("")}
+          ${empty ? `<option>${escapeHtml(store.error ?? "None yet: click From Steam")}</option>` : options.join("")}
         </select>
         <button id="import-unbobba" class="small-action cyan" ${empty || busy ? "disabled" : ""}>Import</button>
+        <button id="import-steam-client" type="button" class="small-action" title="Find Habbo Origins in Steam, decode it and import it" ${busy ? "disabled" : ""}>From Steam</button>
       </div>
     </label>
   `;
@@ -398,6 +400,16 @@ async function syncClientPackFromHotel(): Promise<void> {
 async function importUnbobba(): Promise<void> {
   const choice = (document.getElementById("unbobba-client") as HTMLSelectElement | null)?.value ?? selectedUnbobba;
   const [revision, entryMovie] = choice.includes("|") ? choice.split("|") : [null, null];
+  await runKeystoneImport(() => api.importUnbobba({ revision: revision ?? null, entryMovie: entryMovie ?? null }));
+}
+
+async function importSteamClient(): Promise<void> {
+  // The import selects the Steam client; "" makes the picker follow it.
+  selectedUnbobba = "";
+  await runKeystoneImport(() => api.importSteamClient());
+}
+
+async function runKeystoneImport(run: () => Promise<LauncherState>): Promise<void> {
   busy = true;
   currentView = "progress";
   importStartedAt = Date.now();
@@ -406,7 +418,7 @@ async function importUnbobba(): Promise<void> {
   message = "";
   render();
   try {
-    state = await api.importUnbobba({ revision: revision ?? null, entryMovie: entryMovie ?? null });
+    state = await run();
   } catch (error) {
     message = String(error);
   } finally {
@@ -808,6 +820,7 @@ function previewApi() {
     selectFolder: async () => "F:\\compiled\\320",
     pickTlsFile: async () => null,
     importProfile: async () => previewState,
+    importSteamClient: async () => previewState,
     importUnbobba: async () => previewState,
     syncClientPack: async () => previewState,
     updateSettings: async () => previewState,

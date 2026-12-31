@@ -33,7 +33,7 @@ export function furnitureNeedsPull(home = unbobbaHome()): boolean {
 
 async function bundledPull(options: Parameters<Pull>[0]) {
   const file = resourcePath("compiler", "unbobba-furniture.mjs");
-  if (!existsSync(file)) throw new Error("This build lacks the furniture downloader. Run unbobba furni pull --all and retry.");
+  if (!existsSync(file)) throw new Error("This build lacks the furniture downloader. Rebuild it with npm run build:furniture.");
   const api = await import(pathToFileURL(file).href) as { pullFurniture: Pull };
   return api.pullFurniture(options);
 }

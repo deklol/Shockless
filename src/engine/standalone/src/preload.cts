@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("standalone", {
   pickTlsFile: () => ipcRenderer.invoke("launcher:pick-tls-file") as Promise<string | null>,
   importProfile: (request: ImportProfileRequest) =>
     ipcRenderer.invoke("launcher:import-profile", request) as Promise<LauncherState>,
+  importSteamClient: () => ipcRenderer.invoke("launcher:import-steam-client") as Promise<LauncherState>,
   importUnbobba: (request: ImportUnbobbaRequest) =>
     ipcRenderer.invoke("launcher:import-unbobba", request) as Promise<LauncherState>,
   syncClientPack: (request: SyncClientPackRequest) =>

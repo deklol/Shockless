@@ -26,6 +26,7 @@ import { defaultProfileScriptCompiler } from "./profilePaths.js";
 import { syncClientPack } from "./clientPack.js";
 import { ensureFurniture } from "./furnitureSync.js";
 import { resolveUnbobbaClient } from "./unbobbaClient.js";
+import { importSteamClient } from "./unbobbaImport.js";
 import { SteamLogin } from "./steamLogin.js";
 import {
   applyEngineHandshakeLaunchParams,
@@ -247,13 +248,39 @@ async function prepareFurniture(): Promise<void> {
 }
 
 ipcMain.handle("launcher:import-unbobba", async (_event, request: ImportUnbobbaRequest) => {
+  return buildAndActivateUnbobba(request);
+});
+
+// Decodes the Steam install into the Unbobba store, then builds its profile.
+ipcMain.handle("launcher:import-steam-client", async () => {
+  const started = Date.now();
+  const send = (state: ImportProgress["state"], message: string, percent: number, detail?: string) =>
+    launcherWindow?.webContents.send("launcher:import-progress", {
+      stage: "validate",
+      state,
+      message,
+      percent,
+      ...(detail ? { detail } : {}),
+      elapsedMs: Date.now() - started,
+    } satisfies ImportProgress);
+  const client = await importSteamClient((text, percent) => send("running", text, percent));
+  const failures = Object.entries(client.failed);
+  if (failures.length) {
+    send("warning", `${client.revision}: ${failures.length} files could not be decoded`, 100, failures[0]!.join(": "));
+  } else {
+    send("done", `${client.revision} ${client.reused ? "is already decoded" : "decoded"}`, 100);
+  }
+  return buildAndActivateUnbobba({ revision: client.revision, entryMovie: null });
+});
+
+async function buildAndActivateUnbobba(request: ImportUnbobbaRequest): Promise<LauncherState> {
   resolveUnbobbaClient(request);
   await prepareFurniture();
   const profile = await importUnbobba(request);
   if (!profile.runtime.ready) throw new Error(profile.runtime.reason ?? "Profile is not ready");
   settingsStore().update({ activeProfileId: profile.id });
   return launcherState();
-});
+}
 
 async function importUnbobba(request: ImportUnbobbaRequest): Promise<RuntimeProfile> {
   const started = Date.now();

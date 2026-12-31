@@ -30,10 +30,12 @@
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "devDependencies": {
+    "@typescript/native": "npm:typescript@^7.0.2",
     "electron": "^32.3.3",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.1",
-    "@typescript/native": "npm:typescript@^7.0.2",
+    "fflate": "^0.8.4",
+    "fzstd": "^0.1.1",
     "tsx": "^4.19.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^6.3.5"

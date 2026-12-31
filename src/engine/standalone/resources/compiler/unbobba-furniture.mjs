@@ -1,12 +1,12 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 
-// ../../../../unbobba/src/furniture.ts
+// ../../unbobba/src/furniture.ts
 import { createHash as createHash2 } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir as mkdir2, readFile as readFile2, readdir, writeFile as writeFile2 } from "node:fs/promises";
 import * as path3 from "node:path";
 
-// ../../../../unbobba/src/crypto.ts
+// ../../unbobba/src/crypto.ts
 import { createCipheriv, createHash, createHmac, getCiphers } from "node:crypto";
 if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1) {
   throw new Error("unbobba assumes a little-endian host");
@@ -35,7 +35,7 @@ function cb1Keystream(passphrase, nonce, start, n) {
   return ks.subarray(from, from + n);
 }
 
-// ../../../../unbobba/src/formats.ts
+// ../../unbobba/src/formats.ts
 var CB1_MAGIC = "HABBOCB1";
 var ZSTD_MAGIC = Buffer.from([40, 181, 47, 253]);
 var PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -80,11 +80,11 @@ function castMembers(cast) {
   return out;
 }
 
-// ../../../../unbobba/src/extract.ts
+// ../../unbobba/src/extract.ts
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
-// ../../../../unbobba/src/portable.ts
+// ../../unbobba/src/portable.ts
 var ILLEGAL = /[<>:"|?*\\\x00-\x1f]/;
 var DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
 function segmentProblem(name) {
@@ -112,7 +112,7 @@ function portabilityProblems(paths) {
   return out;
 }
 
-// ../../../../unbobba/src/extract.ts
+// ../../unbobba/src/extract.ts
 async function writeCast(castPath, cast, outDir, problems) {
   const name = path.basename(castPath).replace(/\.[^.]*$/, "");
   const castDir = path.join(outDir, name);
@@ -129,7 +129,7 @@ async function writeCast(castPath, cast, outDir, problems) {
   return members.length;
 }
 
-// ../../../../unbobba/src/store.ts
+// ../../unbobba/src/store.ts
 import { homedir } from "node:os";
 import * as path2 from "node:path";
 var GAME = "origins";
@@ -140,10 +140,10 @@ function clientsRoot(home = unbobbaHome()) {
   return path2.join(home, "client", GAME);
 }
 
-// ../../../../unbobba/src/version.ts
+// ../../unbobba/src/version.ts
 var UNBOBBA_VERSION = "0.2.0";
 
-// ../../../../unbobba/src/furniture.ts
+// ../../unbobba/src/furniture.ts
 var FURNITURE_BASE = process.env.UNBOBBA_FURNITURE_BASE || "https://images.habbo.com/habbo-origins/keystone/";
 var FURNITURE_INDEX = "furniture-index.json";
 var FURNITURE_MANIFEST = "furniture.json";
