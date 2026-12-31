@@ -1,0 +1,41 @@
+{
+  "name": "unbobba",
+  "version": "0.2.0",
+  "description": "Turns Habbo Origins Keystone clients back into plain files: keys, casts, runtime.pack, entry movies and Lingo, stored under ~/.unbobba",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "unbobba": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "unbobba": "tsx src/cli.ts",
+    "test": "node scripts/test.mjs",
+    "parity": "tsx scripts/parity.ts"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "fzstd": "^0.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "tsx": "^4.19.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}

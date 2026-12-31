@@ -48,6 +48,13 @@ describe("Habbo release306 launch parameters", () => {
     expect(origins306ExternalParams(params).get("sw1")).toContain("client.version.id=1125");
   });
 
+  it("leaves VERSIONCHECK and client.version.id to Keystone-authored scripts when requested", () => {
+    const params = new URLSearchParams({ preserveVersionCheck: "1" });
+
+    expect(origins306ClientVersionId(params)).toBeUndefined();
+    expect(origins306ExternalParams(params).get("sw1")).not.toContain("client.version.id=");
+  });
+
   it("rewrites fetched external_variables client.version.id consistently", () => {
     expect(overrideOrigins306ExternalVariables("system.debug=1\rclient.version.id=401\rfoo=bar")).toBe(
       `system.debug=1\rclient.version.id=1128\rfoo=bar\rfurni.extended.animation.throttle.enabled=${SHOCKLESS_DEFAULT_ACTIVE_FURNI_ANIMATION_THROTTLE}`,

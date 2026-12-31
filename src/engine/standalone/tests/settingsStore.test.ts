@@ -57,6 +57,9 @@ describe("standalone settings store", () => {
     mkdirSync(root, { recursive: true });
     const store = new SettingsStore(root);
 
+    assert.equal(store.read().steamLogin, false);
+    assert.equal(store.update({ steamLogin: true }).steamLogin, true);
+    assert.equal(store.read().steamLogin, true);
     store.update({ customHotelView: true });
     assert.equal(store.read().customHotelView, true);
 
@@ -64,6 +67,53 @@ describe("standalone settings store", () => {
     mkdirSync(legacyRoot, { recursive: true });
     writeFileSync(join(legacyRoot, "settings.json"), `${JSON.stringify({ "custom-hotelview": true })}\n`, "utf8");
     assert.equal(new SettingsStore(legacyRoot).read().customHotelView, true);
+
+    rmSync(root, { recursive: true, force: true });
+    rmSync(legacyRoot, { recursive: true, force: true });
+  });
+
+  it("stores a game server address and rejects malformed ones", () => {
+    const root = tempRoot("server");
+    mkdirSync(root, { recursive: true });
+    const store = new SettingsStore(root);
+
+    assert.equal(store.read().serverHost, null);
+    store.update({ serverHost: " 192.168.1.20 ", serverPort: 30000 });
+    assert.deepEqual([store.read().serverHost, store.read().serverPort], ["192.168.1.20", 30000]);
+    store.update({ versionCheckBuild: 1300 });
+    assert.equal(store.read().serverHost, "192.168.1.20", "other updates keep the server");
+    store.update({ serverHost: "tcp://host/path", serverPort: 70000 });
+    assert.deepEqual([store.read().serverHost, store.read().serverPort], [null, null]);
+
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("stores upstream TLS PKCS#12 identity and migrates legacy CA path key", () => {
+    const root = tempRoot("tls");
+    mkdirSync(root, { recursive: true });
+    const store = new SettingsStore(root);
+
+    assert.equal(store.read().upstreamTls, false);
+    store.update({
+      upstreamTls: true,
+      upstreamTlsPfxPath: " C:\\certs\\client.pfx ",
+      upstreamTlsPfxPassword: "secret",
+      upstreamTlsTrustPath: "C:\\certs\\trust.pem",
+    });
+    const read = store.read();
+    assert.equal(read.upstreamTls, true);
+    assert.equal(read.upstreamTlsPfxPath, "C:\\certs\\client.pfx");
+    assert.equal(read.upstreamTlsPfxPassword, "secret");
+    assert.equal(read.upstreamTlsTrustPath, "C:\\certs\\trust.pem");
+
+    const legacyRoot = tempRoot("tls-legacy");
+    mkdirSync(legacyRoot, { recursive: true });
+    writeFileSync(
+      join(legacyRoot, "settings.json"),
+      `${JSON.stringify({ upstreamTlsCaPath: "C:\\legacy\\ca.pem" })}\n`,
+      "utf8",
+    );
+    assert.equal(new SettingsStore(legacyRoot).read().upstreamTlsTrustPath, "C:\\legacy\\ca.pem");
 
     rmSync(root, { recursive: true, force: true });
     rmSync(legacyRoot, { recursive: true, force: true });

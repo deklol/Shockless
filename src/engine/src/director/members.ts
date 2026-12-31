@@ -31,6 +31,12 @@ export interface BitmapInfo {
   paletteColors?: number[];
   /** Extracted source palette identity for indexed bitmaps. */
   bitDepth?: number;
+  /** Colours of the palette a PNG-only indexed bitmap was exported with, so
+   * a script's palette change can recolour it (`CastMember.syncPngPalette`). */
+  sourcePaletteColors?: readonly number[];
+  /** Set once a script gives the member another palette: the decoded PNG
+   * is then kept as indices into `sourcePaletteColors`. */
+  indexPngOnDecode?: boolean;
   paletteName?: string;
   paletteCastName?: string;
   paletteMember?: number;
@@ -257,6 +263,35 @@ export class CastMember implements LingoObjectLike {
     return image;
   }
 
+  /** Whether this member is a PNG-only indexed bitmap shown in a palette
+   * other than its own. Renderers must then draw `effectiveImage()`, which
+   * follows the palette, rather than the PNG. */
+  usesRemappedPalette(): boolean {
+    const source = this.bitmap?.sourcePaletteColors;
+    if (!source || this.bitmap?.paletteIndexData) return false;
+    const colors = this.currentPaletteColors();
+    if (!colors || colors === source) return false;
+    return colors.length !== source.length || colors.some((c, i) => c !== source[i]);
+  }
+
+  /** Director keeps a bitmap's pixels as palette indices, so a new palette
+   * recolours it. Keystone's bitmaps are PNGs exported with the member's
+   * own palette (walls with a test palette, recoloured per wallpaper): once
+   * a script gives one another palette, its decoded pixels are kept as
+   * indices into the export palette, now or when the decode arrives. */
+  private syncPngPalette(): void {
+    const bitmap = this.bitmap;
+    if (!bitmap?.sourcePaletteColors || !this.usesRemappedPalette()) return;
+    bitmap.indexPngOnDecode = true;
+    const decoded = bitmap.decoded;
+    if (decoded && !decoded.incomplete) decoded.indexByPalette(bitmap.sourcePaletteColors);
+    // A member.image read before now holds the export palette's colours too
+    // (one still decoding takes the indices when they arrive).
+    if (this.image && !this.image.incomplete && this.image.indexByPalette(bitmap.sourcePaletteColors)) {
+      this.image.paletteRef = this._paletteRef;
+    }
+  }
+
   private currentPaletteRef(): LingoValue {
     return this._paletteRef;
   }
@@ -290,6 +325,7 @@ export class CastMember implements LingoObjectLike {
     this._palette = value;
     if (this.image) this.image.paletteRef = value;
     if (this.imageSource) this.imageSource.paletteRef = value;
+    this.syncPngPalette();
   }
 
   constructor(
@@ -564,7 +600,11 @@ export class CastRegistry {
       const type = preserveExistingIdentity
         ? (existingType || "unknown")
         : (incomingType || existingType || "unknown");
-      const name = preserveExistingIdentity ? existingName : (incomingName || existingName);
+      // Keystone can reuse a bitmap slot for an unnamed movie script. Borrowing
+      // the bitmap name here prevents addBitmapAliasMembers from indexing its pixels.
+      const name = preserveExistingIdentity ? existingName
+        : preserveIncomingIdentity && incomingType === "script" ? incomingName
+        : (incomingName || existingName);
       syntheticMembers.set(entry.member, {
         ...existing,
         number: entry.member,
@@ -798,11 +838,28 @@ export class CastRegistry {
 
   private applyBitmapSourcePalettes(castKey: string, members: Map<number, CastMember>): void {
     for (const member of members.values()) {
+      this.recordPngSourcePalette(member.bitmap, castKey, members);
       const paletteRef = this.sourcePaletteRefForBitmap(member.bitmap, castKey, members);
       if (!paletteRef) continue;
       member.paletteRef = paletteRef;
       member.palette = paletteRef;
     }
+  }
+
+  /** A PNG-only indexed bitmap's export palette, for palette changes. */
+  private recordPngSourcePalette(
+    bitmap: BitmapInfo | null,
+    castKey: string,
+    members: Map<number, CastMember>,
+  ): void {
+    if (!bitmap || bitmap.paletteIndexData || bitmap.sourcePaletteColors) return;
+    const depth = bitmap.bitDepth ?? 0;
+    const paletteMember = Number(bitmap.paletteMember ?? 0);
+    if (depth < 2 || depth > 8 || paletteMember <= 0) return;
+    const paletteCastKey = CastRegistry.normalizeCastName(bitmap.paletteCastName || castKey);
+    const palette =
+      paletteCastKey === castKey ? members.get(paletteMember) : this.byCast.get(paletteCastKey)?.get(paletteMember);
+    if (palette?.paletteColors?.length) bitmap.sourcePaletteColors = palette.paletteColors;
   }
 
   private sourcePaletteRefForBitmap(
@@ -911,6 +968,12 @@ export class CastRegistry {
       matches.filter((candidate) => CastRegistry.normalizeCastName(candidate.castName) === castKey);
     const bestIn = (candidates: CastMember[]): CastMember | null => {
       if (candidates.length === 0) return null;
+      // A cast can include a palette placeholder and a separate populated
+      // member with the same name. Keep numeric lookups unchanged.
+      if (this.isColorlessPalette(candidates[0]!)) {
+        const populated = candidates.find(member => this.isUsablePalette(member));
+        if (populated) return populated;
+      }
       return (
         candidates.find(
           (candidate) =>
@@ -1034,6 +1097,25 @@ export class CastRegistry {
   membersOf(castName: string): CastMember[] {
     const cast = this.byCast.get(CastRegistry.normalizeCastName(castName));
     return cast ? [...cast.values()].filter((member) => !member.syntheticAlias) : [];
+  }
+
+  /** The member count of what's loaded at cast number `castNumber`, or null
+   * when nothing is. A castLib's name can change after its cast loads (Habbo
+   * v13 names a downloaded cast after its URL), so this goes by number. */
+  memberCountAt(castNumber: number): number | null {
+    const owner = this.castNumberOwners.get(castNumber);
+    return owner === undefined ? null : this.memberCount(owner);
+  }
+
+  /** The cast loaded at `castNumber` (see memberCountAt), if any. */
+  castNameAt(castNumber: number): string | undefined {
+    return this.castNumberOwners.get(castNumber);
+  }
+
+  /** Nothing is loaded at `castNumber` any more (its fileName went back to
+   * the empty cast). */
+  releaseCastNumber(castNumber: number): void {
+    this.castNumberOwners.delete(castNumber);
   }
 
   memberCount(castName: string): number {

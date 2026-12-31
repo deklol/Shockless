@@ -20,7 +20,9 @@ import { Token, TokenKind } from "./tokens";
  *   level 2: + -
  *   level 1: & && = <> < > <= >= contains starts and or   (flat, left to right)
  * ProjectorRays inserts parentheses wherever the bytecode's evaluation order
- * differs, so reproducing this flat level-1 keeps the parse 1:1 with source.
+ * differs, so reproducing this flat level-1 keeps the parse 1:1 with source,
+ * except that `&` and `&&` bind tighter than contains and starts, which
+ * ProjectorRays never parenthesizes (see parseConcatenation).
  */
 
 export class LingoParseError extends Error {
@@ -679,6 +681,22 @@ class Parser {
       if (operator === null) {
         return left;
       }
+      this.next();
+      const right = operator === "contains" || operator === "starts" ? this.parseConcatenation() : this.parseLevel2();
+      left = { kind: "binary", operator, left, right, line: token.line };
+    }
+  }
+
+  /** `&` and `&&` bind tighter than contains and starts, which ProjectorRays
+   * doesn't parenthesize: `x contains QUOTE & tName & QUOTE` tests for the
+   * whole quoted name (Habbo v13's messenger search). */
+  private parseConcatenation(): Expression {
+    let left = this.parseLevel2();
+    for (;;) {
+      const token = this.peek();
+      const operator: BinaryOperator | null =
+        token.kind === TokenKind.Ampersand ? "&" : token.kind === TokenKind.DoubleAmpersand ? "&&" : null;
+      if (operator === null) return left;
       this.next();
       const right = this.parseLevel2();
       left = { kind: "binary", operator, left, right, line: token.line };

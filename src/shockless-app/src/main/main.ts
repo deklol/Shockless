@@ -415,7 +415,28 @@ ipcMain.handle("shockless:set-active-client-profile", async (_event, profileRoot
   return library().state(appendVersionCheckRepairMessage(selected.message, repair));
 });
 
-ipcMain.handle("shockless:get-engine-launch-state", () => sessionManager().engineStatus());
+let startupChecked = false;
+async function launchEmbeddedClient() {
+  try {
+    const state = await sessionManager().startSelected();
+    reliabilityDiagnostics().record("application", "embedded-start", state.status === "running" ? "info" : "error", {
+      status: state.status, profile: state.profile?.id, message: state.message,
+    });
+    return state;
+  } catch (error) {
+    reliabilityDiagnostics().record("application", "embedded-start", "error", { error: errorMessage(error) });
+    return { ...sessionManager().engineStatus(), status: "error" as const, message: errorMessage(error) };
+  }
+}
+ipcMain.handle("shockless:get-engine-launch-state", () => {
+  const state = sessionManager().engineStatus();
+  if (!startupChecked) {
+    startupChecked = true;
+    if (!process.env.SHOCKLESS_AUTOMATION_FILE && state.status === "ready" &&
+        /^origins-prod-\d+-habbo(?:-xl)?$/i.test(state.profile?.versionId ?? "")) return launchEmbeddedClient();
+  }
+  return state;
+});
 ipcMain.handle("shockless:set-engine-launch-settings", (_event, patch: EngineLaunchSettingsPatch) => {
   const profile = library().selectedProfile();
   const profileId = profile?.id ?? null;
@@ -438,7 +459,7 @@ ipcMain.handle("shockless:set-engine-launch-settings", (_event, patch: EngineLau
   });
   return sessionManager().engineStatus();
 });
-ipcMain.handle("shockless:start-embedded-engine", () => sessionManager().startSelected());
+ipcMain.handle("shockless:start-embedded-engine", launchEmbeddedClient);
 ipcMain.handle("shockless:stop-embedded-engine", () => sessionManager().stopSelected());
 ipcMain.handle("shockless:submit-visible-client-login", (_event, clientId: number, webContentsId: number) => {
   const contents = webContents.fromId(Number(webContentsId));
@@ -493,6 +514,13 @@ ipcMain.handle("shockless:send-plugin-packet", (_event, packet: PluginPacketInpu
 
 app.whenReady().then(() => {
   startHeartbeatMonitor();
+  if (!process.env.SHOCKLESS_AUTOMATION_FILE) {
+    try {
+      library().selectLatestAtStartup();
+    } catch (error) {
+      console.warn("Could not select latest Keystone profile", error);
+    }
+  }
   createWindow();
 });
 app.whenReady().then(() => {

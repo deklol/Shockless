@@ -12,6 +12,7 @@ interface StoredClientLibrary {
 }
 
 interface RuntimeProfileJson {
+  readonly unbobba?: { readonly revision: string };
   readonly id?: string;
   readonly displayName?: string;
   readonly versionId?: string;
@@ -33,6 +34,7 @@ interface RuntimeProfileJson {
 }
 
 export interface ClientLibraryProfile extends ClientProfileSummary {
+  readonly isUnbobba?: boolean;
   readonly profileRoot: string;
 }
 
@@ -49,6 +51,15 @@ export interface CompiledClientReference {
 
 export class ClientLibraryStore {
   constructor(private readonly appDataPath: string) {}
+
+  selectLatestAtStartup(): void {
+    const stored = this.readStore();
+    const profiles = this.discoverProfiles(stored);
+    const latest = latestKeystoneProfile(profiles, stored.selectedProfileRoot);
+    if (latest && latest.profileRoot !== stored.selectedProfileRoot) {
+      this.writeStore({ ...stored, selectedProfileRoot: latest.profileRoot });
+    }
+  }
 
   state(message = ""): ClientLibraryState {
     const stored = this.readStore();
@@ -318,6 +329,7 @@ function readProfileSummary(profileRoot: string): ClientLibraryProfile | null {
       : 0;
     return {
       id: parsed.id,
+      isUnbobba: Boolean(parsed.unbobba?.revision),
       label: parsed.displayName || parsed.id,
       versionId: parsed.versionId,
       buildNumber: Number.isInteger(parsed.buildNumber) ? parsed.buildNumber ?? null : null,
@@ -441,6 +453,23 @@ function inferBuildNumber(clientRoot: string): number | null {
 function isDirectorCastFile(name: string): boolean {
   const ext = extname(name).toLowerCase();
   return ext === ".cct" || ext === ".cst" || ext === ".dcr" || ext === ".dir" || ext === ".dxr";
+}
+
+export function latestKeystoneProfile<T extends Pick<ClientLibraryProfile, "ready" | "versionId" | "profileRoot">>(
+  profiles: readonly T[], selectedRoot?: string | null,
+): T | undefined {
+  const revision = /^origins-prod-(\d+)-(habbo(?:-xl)?)$/i;
+  const selected = profiles.find(p => p.profileRoot === selectedRoot);
+  const preferred = selected?.versionId.match(revision)?.[2] ?? "habbo";
+  // Preserve an explicitly chosen non-Keystone client.
+  if (selected?.ready && !revision.test(selected.versionId)) return;
+  const candidates = profiles.flatMap(profile => {
+    const match = profile.ready && profile.versionId.match(revision);
+    return match ? [{ profile, build: Number(match[1]), movie: match[2] }] : [];
+  });
+  return candidates.sort((a, b) => b.build - a.build ||
+    Number(b.movie === preferred) - Number(a.movie === preferred) ||
+    Number(b.profile === selected) - Number(a.profile === selected))[0]?.profile;
 }
 
 function selectProfile(

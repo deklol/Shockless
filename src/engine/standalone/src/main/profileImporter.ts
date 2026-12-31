@@ -74,6 +74,8 @@ interface ImporterOptions {
   readonly detectVersionCheckBuild?: boolean;
   readonly extractionToolsRoot?: string;
   readonly profileScriptCompiler?: string;
+  /** Server the VERSIONCHECK probe asks; defaults to the relay's own upstream. */
+  readonly upstream?: { readonly host: string; readonly port: number };
 }
 
 type ProgressSink = (progress: ImportProgress) => void;
@@ -353,6 +355,7 @@ export class ProfileImporter {
         );
         const detected = await detectAcceptedVersionCheckBuild({
           preferredBuilds: [DEFAULT_VERSION_CHECK_BUILD, versionCheckBuild],
+          upstream: this.options.upstream,
         });
         if (detected.build !== null) {
           versionCheckBuild = detected.build;
@@ -1287,7 +1290,7 @@ export function validateCompiledClient(clientRoot: string): {
       .filter((name) => /\.dcr$/i.test(name) && name.toLowerCase() !== "habbo.dcr")
       .sort(),
     castCount,
-    versionId: buildNumber ? `release${buildNumber}` : "release-unknown",
+    versionId: buildNumber ? `release${buildNumber}` : (namedReleaseId(clientRoot) ?? "release-unknown"),
     buildNumber,
     warnings,
   };
@@ -2159,6 +2162,12 @@ function inferBuildNumber(clientRoot: string): number | null {
     if (match) return Number(match[1]);
   }
   return null;
+}
+
+/** A pre-Origins release folder's own name, such as `release13.2_b12`. */
+function namedReleaseId(clientRoot: string): string | null {
+  const name = basename(resolve(clientRoot));
+  return /^release\d+\.\d+_b\w+$/i.test(name) ? name.toLowerCase() : null;
 }
 
 function createProfileId(versionId: string, clientRoot: string): string {

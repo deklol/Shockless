@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
+import { readFileSync } from "node:fs";
 import net from "node:net";
+import tls from "node:tls";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -101,15 +103,16 @@ class OriginsRelaySession {
   async connectUpstreamAndUpgrade(webSocketKey, leftover) {
     try {
       const upstreamHost = await resolveUpstreamHost(this.settings);
-      this.upstreamSocket = net.connect({ host: upstreamHost, port: this.settings.tcpPort });
+      this.upstreamSocket = createUpstreamSocket(this.settings, upstreamHost);
       this.upstreamSocket.on("data", (chunk) => this.handleUpstreamData(chunk));
       this.upstreamSocket.on("close", () => this.close("upstream closed"));
       this.upstreamSocket.on("error", (error) => this.close(`upstream error ${error.message}`));
 
-      await onceConnect(this.upstreamSocket);
+      await onceConnect(this.upstreamSocket, { tls: Boolean(this.settings.tls?.enabled) });
       this.websocketUpgraded = true;
       this.browserSocket.write(webSocketUpgradeResponse(webSocketKey));
-      this.log(`browser ws -> ${upstreamHost}:${this.settings.tcpPort}`);
+      const scheme = this.settings.tls?.enabled ? "tls" : "tcp";
+      this.log(`browser ws -> ${scheme}://${upstreamHost}:${this.settings.tcpPort}`);
 
       if (leftover.length > 0) {
         this.handleBrowserData(leftover);
@@ -234,6 +237,16 @@ class OriginsRelaySession {
 }
 
 export function normalizeRelayOptions(options = {}) {
+  const tlsFromOptions = normalizeRelayTlsOptions(options.tls);
+  const tlsFromEnv = normalizeRelayTlsOptions({
+    enabled: readEnvString("ORIGINS_TLS") === "1",
+    pfxPath: readEnvString("ORIGINS_TLS_PFX"),
+    pfxPassword: readEnvString("ORIGINS_TLS_PFX_PASSWORD"),
+    trustPath: readEnvString("ORIGINS_TLS_TRUST", "ORIGINS_TLS_CA"),
+    certPath: readEnvString("ORIGINS_TLS_CERT"),
+    keyPath: readEnvString("ORIGINS_TLS_KEY")
+  });
+  const tls = tlsFromOptions?.enabled ? tlsFromOptions : tlsFromEnv;
   return {
     wsHost: options.wsHost ?? readEnvString("ORIGINS_WS_HOST", "BRIDGE_WS_HOST") ?? DEFAULT_WS_HOST,
     wsPort: parsePort(options.wsPort ?? readEnvString("ORIGINS_WS_PORT", "BRIDGE_WS_PORT"), DEFAULT_WS_PORT),
@@ -242,8 +255,62 @@ export function normalizeRelayOptions(options = {}) {
     dnsBypassHosts: options.dnsBypassHosts ?? (readEnvString("ORIGINS_DNS_BYPASS_HOSTS") !== "0"),
     logPackets: options.logPackets ?? readEnvString("ORIGINS_LOG_PACKETS") === "1",
     quiet: options.quiet ?? false,
-    privateKey: options.privateKey
+    privateKey: options.privateKey,
+    tls
   };
+}
+
+function normalizeRelayTlsOptions(raw) {
+  if (!raw?.enabled) {
+    return { enabled: false };
+  }
+  const trustPath = typeof raw.trustPath === "string" && raw.trustPath.trim().length > 0 ? raw.trustPath.trim() : undefined;
+  const pfxPath = typeof raw.pfxPath === "string" ? raw.pfxPath.trim() : "";
+  if (pfxPath) {
+    const pfxPassword =
+      typeof raw.pfxPassword === "string"
+        ? raw.pfxPassword
+        : readEnvString("ORIGINS_TLS_KEY_PASSPHRASE") ?? "";
+    return { enabled: true, kind: "pkcs12", pfxPath, pfxPassword, trustPath };
+  }
+  const certPath = typeof raw.certPath === "string" ? raw.certPath.trim() : "";
+  const keyPath = typeof raw.keyPath === "string" ? raw.keyPath.trim() : "";
+  if (!certPath || !keyPath) {
+    throw new Error(
+      "Upstream TLS is enabled but set ORIGINS_TLS_PFX (Keystone-style PKCS#12) or ORIGINS_TLS_CERT and ORIGINS_TLS_KEY.",
+    );
+  }
+  return { enabled: true, kind: "pem", certPath, keyPath, trustPath };
+}
+
+function createUpstreamSocket(settings, upstreamHost) {
+  const connectBase = { host: upstreamHost, port: settings.tcpPort, servername: settings.tcpHost };
+  if (!settings.tls?.enabled) {
+    return net.connect(connectBase);
+  }
+
+  const tlsOptions = { ...connectBase };
+  if (settings.tls.kind === "pkcs12") {
+    tlsOptions.pfx = readFileSync(settings.tls.pfxPath);
+    tlsOptions.passphrase = settings.tls.pfxPassword;
+  } else {
+    tlsOptions.cert = readFileSync(settings.tls.certPath);
+    tlsOptions.key = readFileSync(settings.tls.keyPath);
+    const passphrase = readEnvString("ORIGINS_TLS_KEY_PASSPHRASE");
+    if (passphrase) {
+      tlsOptions.passphrase = passphrase;
+    }
+  }
+  if (settings.tls.trustPath) {
+    tlsOptions.ca = readFileSync(settings.tls.trustPath);
+    tlsOptions.rejectUnauthorized = true;
+  } else {
+    tlsOptions.rejectUnauthorized = false;
+    if (!settings.quiet) {
+      console.warn("[origins-relay] upstream TLS without trust anchors; server certificate verification is disabled");
+    }
+  }
+  return tls.connect(tlsOptions);
 }
 
 async function resolveUpstreamHost(settings) {
@@ -367,13 +434,14 @@ function encodeWebSocketFrame(payload, opcode) {
   return Buffer.concat([header, data]);
 }
 
-function onceConnect(socket) {
+function onceConnect(socket, { tls: useTls = false } = {}) {
   return new Promise((resolve, reject) => {
+    const readyEvent = useTls ? "secureConnect" : "connect";
     const cleanup = () => {
-      socket.off("connect", handleConnect);
+      socket.off(readyEvent, handleReady);
       socket.off("error", handleError);
     };
-    const handleConnect = () => {
+    const handleReady = () => {
       cleanup();
       resolve();
     };
@@ -381,7 +449,7 @@ function onceConnect(socket) {
       cleanup();
       reject(error);
     };
-    socket.once("connect", handleConnect);
+    socket.once(readyEvent, handleReady);
     socket.once("error", handleError);
   });
 }
@@ -430,8 +498,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const settings = normalizeRelayOptions();
   const server = createOriginsRelayServer(settings);
   server.listen(settings.wsPort, settings.wsHost, () => {
-    console.log(`[origins-relay] listening ws://${settings.wsHost}:${settings.wsPort} -> ${settings.tcpHost}:${settings.tcpPort}`);
-    console.log("[origins-relay] browser side stays plaintext; official TCP side uses BobbaCrypto after SECRET_KEY");
+    const upstreamScheme = settings.tls?.enabled ? "tls" : "tcp";
+    console.log(
+      `[origins-relay] listening ws://${settings.wsHost}:${settings.wsPort} -> ${upstreamScheme}://${settings.tcpHost}:${settings.tcpPort}`,
+    );
+    console.log("[origins-relay] browser side stays plaintext; upstream uses BobbaCrypto after SECRET_KEY");
   });
 
   process.on("SIGINT", () => server.close(() => process.exit(0)));

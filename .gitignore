@@ -6,3 +6,15 @@ artifacts/
 node_modules/
 dist/
 clients/
+.env
+.env.local
+.env.*.local
+*.pfx
+*.p12
+*.key
+*.pem
+src/shockless-app/native/steam-bridge/bin/
+src/engine/standalone/resources/steam/
+
+# profiles built from the Unbobba store (tools/unbobba-profile.ts)
+src/engine/generated/profiles/

@@ -1154,7 +1154,7 @@ export class LingoImage implements LingoObjectLike {
   /** Delivers decoded pixels into a pending placeholder and replays
    * journaled copies that were waiting on them. A null drawable (decode
    * failure) still resolves so dependent logic never stalls. */
-  adoptDrawable(drawable: CanvasImageSource | null): void {
+  adoptDrawable(drawable: CanvasImageSource | null, indexPalette?: readonly number[]): void {
     this.clearIndexedSource();
     if (LingoImage.browserEnv && drawable) {
       if (this.canvasReady && this.ctxStore) {
@@ -1163,6 +1163,8 @@ export class LingoImage implements LingoObjectLike {
         this.drawable = drawable;
         this.initWhitePending = false;
       }
+      // Before queued copies replay, so they see the indexed pixels.
+      if (indexPalette) this.indexByPalette(indexPalette);
     }
     this.resetContentSignature(drawable ? "adopt-drawable" : "adopt-empty", LingoImage.externalContentToken("adopt"));
     this.bumpVersion();
@@ -1172,6 +1174,47 @@ export class LingoImage implements LingoObjectLike {
     } else {
       this.flushIfComplete();
     }
+  }
+
+  /** Keeps this image's pixels as indices into `palette`, so a paletteRef
+   * change recolours it as Director's indexed bitmaps do. For PNGs exported
+   * with a member's own palette; the odd colour that isn't in it (Keystone's
+   * walls have a few) takes the nearest entry. False without pixels. */
+  indexByPalette(palette: readonly number[]): boolean {
+    if (this.indexedSource) return true;
+    const ctx = this.ctx;
+    if (!ctx || palette.length === 0) return false;
+    const lookup = new Map<number, number>();
+    palette.forEach((rgb, index) => {
+      if (!lookup.has(rgb)) lookup.set(rgb, index);
+    });
+    const nearest = (rgb: number): number => {
+      let best = 0;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      palette.forEach((entry, index) => {
+        const dr = ((entry >> 16) & 0xff) - ((rgb >> 16) & 0xff);
+        const dg = ((entry >> 8) & 0xff) - ((rgb >> 8) & 0xff);
+        const db = (entry & 0xff) - (rgb & 0xff);
+        const distance = dr * dr + dg * dg + db * db;
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = index;
+        }
+      });
+      lookup.set(rgb, best);
+      return best;
+    };
+    const pixels = ctx.getImageData(0, 0, this.width, this.height).data;
+    const indices = new Uint8Array(this.width * this.height);
+    for (let i = 0; i < indices.length; i += 1) {
+      const rgb = (pixels[i * 4]! << 16) | (pixels[i * 4 + 1]! << 8) | pixels[i * 4 + 2]!;
+      indices[i] = lookup.get(rgb) ?? nearest(rgb);
+    }
+    this.indexedSource = { indices, fallbackPalette: [...palette], bitDepth: 8 };
+    this.resetIndexedSourceContentSignature();
+    this.renderIndexedSource();
+    this.bumpVersion();
+    return true;
   }
 
   private flushIfComplete(): void {
@@ -1655,7 +1698,16 @@ export class LingoImage implements LingoObjectLike {
       // already uses for the same reason.
       copy.pendingFill = true;
       this.onComplete(() => {
-        copy.copyPixels(this, this.getRect(), this.getRect(), null);
+        if (this.indexedSource) {
+          // Pixels that arrived as palette indices stay indices, so the copy
+          // still follows paletteRef changes.
+          copy.indexedSource = { ...this.indexedSource, indices: new Uint8Array(this.indexedSource.indices) };
+          copy.resetIndexedSourceContentSignature();
+          copy.renderIndexedSource();
+          copy.bumpVersion();
+        } else {
+          copy.copyPixels(this, this.getRect(), this.getRect(), null);
+        }
         copy.pendingFill = false;
         copy.flushIfComplete();
       });

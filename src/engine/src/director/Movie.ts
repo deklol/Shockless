@@ -89,6 +89,11 @@ export interface ManifestScore {
 
 export interface MovieManifest {
   stage: { width: number; height: number; backgroundColor: string };
+  /** Size the stage is drawn at (Director drawRect), when it differs from the stage: scaled up
+   * nearest-neighbour, e.g. Keystone habbo-xl draws its 960x540 stage at 1920x1080. */
+  presentation?: { width: number; height: number };
+  /** The authoring Director's file version (DRCF directorVersion). */
+  director?: { version?: number };
   casts: ManifestCast[];
   score: ManifestScore;
 }
@@ -104,6 +109,8 @@ const DIRECTOR_TEXT_ANTIALIAS_THRESHOLD = 14;
 const DARK_TEXT_BITMAP_ALPHA_THRESHOLD = 64;
 const LIGHT_TEXT_BITMAP_ALPHA_THRESHOLD = 160;
 const MAX_DIAGNOSTIC_DEDUPE_KEYS = 512;
+/** Director 11's file version (ProjectorRays' version table: 1851 is 10.0, 1921 11.0). */
+export const DIRECTOR_11_FILE_VERSION = 1921;
 
 export interface MovieLogSink {
   log(kind: "info" | "error" | "put", text: string): void;
@@ -216,6 +223,8 @@ export class DirectorMovie implements DirectorHost {
 
   centerStage = 0;
   exitLock = 0;
+  /** Director's debug playback window; stored only (v13's prepareMovie turns it off). */
+  debugPlaybackEnabled = 0;
   alertHook: LingoValue = LINGO_VOID;
   stageBgColor: LingoValue = 0;
   /** Live pointer position over the stage (updated by the app shell). */
@@ -290,6 +299,11 @@ export class DirectorMovie implements DirectorHost {
     private readonly hostXtras: DirectorHostXtraProvider = NO_DIRECTOR_HOST_XTRAS,
   ) {
     this.runtime = new Runtime(this);
+    const beforeDirector11 = (manifest.director?.version ?? DIRECTOR_11_FILE_VERSION) < DIRECTOR_11_FILE_VERSION;
+    if (beforeDirector11) {
+      this.runtime.callWithoutHandlerResult = 1;
+    }
+    ops.setNonNumericStringsCoerce(beforeDirector11);
     this.audioTrace = new DirectorAudioTraceBuffer(audioClock);
     this.soundSystem = new DirectorSoundSystem({
       findMember: (value) => this.members.find(value, null),
@@ -1240,6 +1254,16 @@ export class DirectorMovie implements DirectorHost {
     const netResult = this.netJobs.call(name, args);
     if (netResult !== undefined) return netResult;
     switch (name) {
+      case "keystonefurnituregesture": {
+        // Keystone moved the modifier checks out of Room Interface Lingo.
+        switch (String(args[0]).toLowerCase()) {
+          case "move": return this.optionDown;
+          case "rotate": return this.shiftDown;
+          case "rotateplacement": return this.shiftDown && !this.optionDown ? 1 : 0;
+          case "pickup": return this.controlDown;
+          default: return 0;
+        }
+      }
       case "keypressed":
         return this.isKeyPressed(args[0] ?? LINGO_VOID) ? 1 : 0;
       case "sendsprite":
@@ -1297,7 +1321,9 @@ export class DirectorMovie implements DirectorHost {
                 ? this.castLibs.find((entry) => entry.name.toLowerCase() === castArg.toLowerCase())
                 : undefined;
         const id = args[0] ?? LINGO_VOID;
-        const member = this.members.find(id, cast?.name ?? null);
+        // By what's loaded at the castLib's number: its name can have changed.
+        const castName = cast ? (this.members.castNameAt(cast.number) ?? cast.name) : null;
+        const member = this.members.find(id, castName);
         if (member) return member;
         // Director always yields a ref: missing names report number -1
         // (preIndexMembers tests `member(x, lib).number > 0`), empty slots
@@ -1455,6 +1481,8 @@ export class DirectorMovie implements DirectorHost {
         return this.centerStage;
       case "exitlock":
         return this.exitLock;
+      case "debugplaybackenabled":
+        return this.debugPlaybackEnabled;
       case "lastchannel":
         return LAST_CHANNEL;
       case "stageleft":
@@ -1574,6 +1602,9 @@ export class DirectorMovie implements DirectorHost {
         return true;
       case "exitlock":
         this.exitLock = Number(value) || 0;
+        return true;
+      case "debugplaybackenabled":
+        this.debugPlaybackEnabled = Number(value) || 0;
         return true;
       case "alerthook":
         this.alertHook = value;
@@ -1933,6 +1964,8 @@ export class DirectorMovie implements DirectorHost {
           return receiver.rotation;
         case "skew":
           return receiver.skew;
+        case "furniturefinish":
+          return receiver.furnitureFinish;
         case "ilk":
           return LingoSymbol.for("sprite");
         case "forecolor":
@@ -2040,6 +2073,9 @@ export class DirectorMovie implements DirectorHost {
           const base = receiver.fileName.split("/").pop()!.replace(/\.(cct|cst)$/i, "");
           if (base.toLowerCase() !== "empty") {
             this.log.log("info", `castLib ${receiver.number} fileName = ${receiver.fileName}`);
+          }
+          if (base.toLowerCase() === "empty") {
+            this.members.releaseCastNumber(receiver.number);
           }
           if (base && base.toLowerCase() !== "empty" && this.members.loadCast(base, receiver.number)) {
             receiver.name = base;
@@ -2337,6 +2373,9 @@ export class DirectorMovie implements DirectorHost {
           return true;
         case "skew":
           if (this.setSpriteNumberProperty(receiver, "skew", this.numericValue(value))) this.onStageChange();
+          return true;
+        case "furniturefinish":
+          if (this.setSpriteValueProperty(receiver, "furnitureFinish", value)) this.onStageChange();
           return true;
         case "forecolor":
           if (this.setSpriteNumberProperty(receiver, "foreColor", this.integerValue(value))) this.onStageChange();
@@ -3294,7 +3333,7 @@ export class DirectorMovie implements DirectorHost {
   theOf = (property: string, object: LingoValue): LingoValue | undefined => {
     if (object instanceof CastMember || object instanceof SpriteChannel || object instanceof CastLibRef) {
       if (property === "number_of_members" && object instanceof CastLibRef) {
-        return this.members.memberCount(object.name);
+        return this.members.memberCountAt(object.number) ?? this.members.memberCount(object.name);
       }
       return this.getProp(object, property);
     }

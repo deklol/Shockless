@@ -24,4 +24,12 @@ describe("Lingo codegen", () => {
 
     expect(code).toContain('v_tstring = ctx.replaceChunk(L.stringOf(v_tstring), "char", L.toInt(2), null, ",", "into")');
   });
+
+  it("lowers put into field(...) to a member text write", () => {
+    const code = generate('on test tFile, tName\n  put tFile into field(tName & ".txt")\n  put "!" after field("log", "bin")\nend\n');
+
+    expect(code).toContain('ctx.putInto("into", v_tfile, { kind: "objectRef", refType: "field", id: L.concat(v_tname, ".txt"), castLib: null })');
+    expect(code).toContain('ctx.putInto("after", "!", { kind: "objectRef", refType: "field", id: "log", castLib: "bin" })');
+    expect(code).not.toContain('kind: "unsupported"');
+  });
 });

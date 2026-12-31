@@ -51,6 +51,31 @@ function createMovie(members: CastRegistry): DirectorMovie {
 }
 
 describe("Director sprite and member host properties", () => {
+  it("accepts the Object Mover finish on a preview sprite and clears it on release", () => {
+    const movie = createMovie(new CastRegistry({ movie: manifestWithCasts(), textFields: [], bitmaps: [] }, "/assets/"));
+    const preview = movie.runtime.call("sprite", [5]) as SpriteChannel;
+    movie.runtime.setProp(preview, "furniturefinish", "");
+    movie.runtime.setProp(preview, "furniturefinish", "1|wood||||");
+    expect(movie.runtime.getProp(preview, "furniturefinish")).toBe("1|wood||||");
+    preview.resetImmediateProperties();
+    expect(movie.runtime.getProp(preview, "furniturefinish")).toBe("");
+  });
+
+  it("distinguishes a regular placement click from Keystone furniture shortcuts", () => {
+    const movie = createMovie(new CastRegistry({ movie: manifestWithCasts(), textFields: [], bitmaps: [] }, "/assets/"));
+    const gesture = (name: string) => movie.runtime.call("keystoneFurnitureGesture", [name]);
+    expect(gesture("rotatePlacement")).toBe(0);
+    movie.setKeyboardModifierState({ shiftDown: true });
+    expect(gesture("rotatePlacement")).toBe(1);
+    expect(gesture("rotate")).toBe(1);
+    movie.setKeyboardModifierState({ shiftDown: true, optionDown: true });
+    expect(gesture("rotatePlacement")).toBe(0);
+    expect(gesture("move")).toBe(1);
+    movie.setKeyboardModifierState({ controlDown: true });
+    expect(gesture("pickup")).toBe(1);
+    expect(gesture("rotatePlacement")).toBe(0);
+  });
+
   it("resolves sprite objects passed back to sprite and puppetSprite", () => {
     const members = new CastRegistry({ movie: manifestWithCasts(), textFields: [], bitmaps: [] }, "/assets/");
     const movie = createMovie(members);

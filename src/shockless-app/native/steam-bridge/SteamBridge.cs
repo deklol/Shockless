@@ -17,6 +17,7 @@ internal static class SteamBridge
     private const int CommandIssueTicket = 2;
     private const int CommandRetireSupersededTicket = 3;
     private const int NonceLength = 16;
+    private const int ErrorBadExeFormat = 193;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("SKSB");
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -105,7 +106,6 @@ internal static class SteamBridge
         {
             pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None);
             pipe.Connect(5000);
-            if (IntPtr.Size != 4) return Fail(pipe, nonce, expectedAppId, 1, 3);
             if (!Path.IsPathRooted(steamApiPath) || !File.Exists(steamApiPath)) return Fail(pipe, nonce, expectedAppId, 2, 4);
 
             Directory.CreateDirectory(contextDirectory);
@@ -119,7 +119,13 @@ internal static class SteamBridge
             Environment.SetEnvironmentVariable("SteamGameId", appIdText, EnvironmentVariableTarget.Process);
 
             module = LoadLibraryW(Path.GetFullPath(steamApiPath));
-            if (module == IntPtr.Zero) return Fail(pipe, nonce, expectedAppId, 3, 5);
+            if (module == IntPtr.Zero)
+            {
+                // Built as x86 and x64 from this source; the Steam API must match this process.
+                return Marshal.GetLastWin32Error() == ErrorBadExeFormat
+                    ? Fail(pipe, nonce, expectedAppId, 1, 3)
+                    : Fail(pipe, nonce, expectedAppId, 3, 5);
+            }
 
             SteamApiInitSafe initialize = LoadExport<SteamApiInitSafe>(module, "SteamAPI_InitSafe");
             shutdown = LoadExport<SteamApiShutdown>(module, "SteamAPI_Shutdown");

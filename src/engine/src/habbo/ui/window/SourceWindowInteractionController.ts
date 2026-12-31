@@ -35,7 +35,19 @@ export class SourceWindowInteractionController {
 
   manager(): ScriptInstance | null {
     try {
-      const manager = this.options.movie.runtime.call("getwindowmanager", []);
+      // getWindowManager() builds the manager when it is missing. The host
+      // only reads it: built before the client has loaded its class
+      // variables (v13 boot), it fails and leaves no window manager.
+      const runtime = this.options.movie.runtime;
+      const objectManager = runtime.getGlobal("gcore");
+      if (!(objectManager instanceof ScriptInstance)) return null;
+      if (
+        runtime.hasHandler(objectManager, "managerexists") &&
+        !lingoTruthy(runtime.callMethod(objectManager, "managerexists", [LingoSymbol.for("window_manager")]))
+      ) {
+        return null;
+      }
+      const manager = runtime.call("getwindowmanager", []);
       return manager instanceof ScriptInstance ? manager : null;
     } catch {
       return null;
@@ -282,7 +294,12 @@ export class SourceWindowInteractionController {
           rank: this.interactivityRank(windowObject, element),
         };
       })
-      .filter((candidate) => candidate.sprite && candidate.rect && this.rectContains(candidate.rect, x, y))
+      // An element whose sprite the source hid (v13's Room_interface hides
+      // the buttons it doesn't use) takes no clicks, as in Director.
+      .filter(
+        (candidate) =>
+          candidate.sprite && candidate.sprite.visible !== 0 && candidate.rect && this.rectContains(candidate.rect, x, y),
+      )
       .sort((left, right) => right.rank - left.rank || right.z - left.z || right.sourceIndex - left.sourceIndex || left.area - right.area);
     return candidates[0]?.sprite ?? null;
   }

@@ -2,6 +2,8 @@ import type {
   CredentialsInput,
   ImportProgress,
   ImportProfileRequest,
+  ImportUnbobbaRequest,
+  SyncClientPackRequest,
   LauncherState,
   UpdateLauncherSettingsRequest,
 } from "./common/types.js";
@@ -11,8 +13,14 @@ const { contextBridge, ipcRenderer } = require("electron") as typeof import("ele
 contextBridge.exposeInMainWorld("standalone", {
   getState: () => ipcRenderer.invoke("launcher:get-state") as Promise<LauncherState>,
   selectFolder: () => ipcRenderer.invoke("launcher:select-folder") as Promise<string | null>,
+  pickTlsFile: () => ipcRenderer.invoke("launcher:pick-tls-file") as Promise<string | null>,
   importProfile: (request: ImportProfileRequest) =>
     ipcRenderer.invoke("launcher:import-profile", request) as Promise<LauncherState>,
+  importSteamClient: () => ipcRenderer.invoke("launcher:import-steam-client") as Promise<LauncherState>,
+  importUnbobba: (request: ImportUnbobbaRequest) =>
+    ipcRenderer.invoke("launcher:import-unbobba", request) as Promise<LauncherState>,
+  syncClientPack: (request: SyncClientPackRequest) =>
+    ipcRenderer.invoke("launcher:sync-client-pack", request) as Promise<LauncherState>,
   updateSettings: (request: UpdateLauncherSettingsRequest) =>
     ipcRenderer.invoke("launcher:update-settings", request) as Promise<LauncherState>,
   setActiveProfile: (profileId: string) =>

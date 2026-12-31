@@ -11,6 +11,8 @@ interface OriginsRelayModule {
     readonly wsPort?: number;
     readonly quiet?: boolean;
     readonly logPackets?: boolean;
+    readonly tcpHost?: string;
+    readonly tcpPort?: number;
   }): Server;
 }
 
@@ -35,6 +37,8 @@ export async function detectAcceptedVersionCheckBuild(options: {
   readonly preferredBuilds?: readonly number[];
   readonly timeoutMs?: number;
   readonly lookahead?: number;
+  /** Server to probe; defaults to the relay's own (env, else Sulake's). */
+  readonly upstream?: { readonly host: string; readonly port: number };
 } = {}): Promise<VersionCheckDetectionResult> {
   const builds = candidateBuilds(options.preferredBuilds ?? [], options.lookahead ?? DEFAULT_PROBE_LOOKAHEAD);
   if (builds.length === 0) return { build: null, tried: [] };
@@ -43,7 +47,12 @@ export async function detectAcceptedVersionCheckBuild(options: {
   const tried: number[] = [];
   try {
     const relayModule = (await import(pathToFileURL(resourcePath("relay", "origins-relay.mjs")).href)) as OriginsRelayModule;
-    relayServer = relayModule.createOriginsRelayServer({ wsHost: PROBE_HOST, quiet: true });
+    relayServer = relayModule.createOriginsRelayServer({
+      wsHost: PROBE_HOST,
+      quiet: true,
+      tcpHost: options.upstream?.host,
+      tcpPort: options.upstream?.port,
+    });
     await new Promise<void>((resolve, reject) => {
       relayServer!.once("error", reject);
       relayServer!.listen(0, PROBE_HOST, resolve);

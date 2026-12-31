@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { ORIGINS_STEAM_APP_ID, type SteamGuestMethod, type SteamGuestResult } from "../../shared/steam.js";
-import { locateSteamOriginsInstallation } from "./SteamInstallationLocator.js";
+import { locateSteamOriginsInstallation, type SteamApiArchitecture } from "./SteamInstallationLocator.js";
 import {
   expectedSteamBridgeFrameLength,
   parseSteamBridgeFrame,
@@ -34,6 +34,9 @@ export class SteamBridgeManager {
   private startPromise: Promise<void> | null = null;
   private startCancel: (() => void) | null = null;
   private lifecycleGeneration = 0;
+
+  /** helperDirectory: where the SteamBridge executables are, when not in this app's own locations. */
+  constructor(private readonly helperDirectory: string | null = null) {}
 
   get ready(): boolean {
     return this.identity !== null
@@ -125,7 +128,7 @@ export class SteamBridgeManager {
   private async startIsolatedBridge(generation: number): Promise<void> {
     const installation = await locateSteamOriginsInstallation();
     this.assertCurrentGeneration(generation);
-    const helperPath = resolveSteamBridgeHelper();
+    const helperPath = resolveSteamBridgeHelper(installation.architecture, this.helperDirectory);
     const nonce = randomBytes(STEAM_BRIDGE_NONCE_LENGTH);
     this.sessionNonce = nonce;
     const pipeName = `shockless-steam-${randomUUID().replaceAll("-", "")}`;
@@ -298,11 +301,13 @@ export class SteamBridgeManager {
   }
 }
 
-function resolveSteamBridgeHelper(): string {
+function resolveSteamBridgeHelper(architecture: SteamApiArchitecture, helperDirectory: string | null): string {
+  const fileName = architecture === "x64" ? "SteamBridge64.exe" : "SteamBridge.exe";
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
-    resourcesPath ? join(resourcesPath, "steam", "SteamBridge.exe") : "",
-    resolve(process.cwd(), "native", "steam-bridge", "bin", "SteamBridge.exe"),
+    helperDirectory ? join(helperDirectory, fileName) : "",
+    resourcesPath ? join(resourcesPath, "steam", fileName) : "",
+    resolve(process.cwd(), "native", "steam-bridge", "bin", fileName),
   ].filter(Boolean);
   const helper = candidates.find((candidate) => existsSync(candidate));
   if (!helper) throw new Error("Steam Login bridge is missing. Rebuild or reinstall Shockless.");

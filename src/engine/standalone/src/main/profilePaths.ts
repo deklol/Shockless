@@ -83,6 +83,11 @@ export function defaultProfileScriptCompiler(): string {
   return resourcePath("compiler", "profile-script-compiler.mjs");
 }
 
+/** shockless-app's Steam bridge, bundled by scripts/build-steam-login.mjs. */
+export function steamLoginBundle(): string {
+  return resourcePath("steam", "steam-bridge.mjs");
+}
+
 export function appCacheRoot(appDataPath: string): string {
   return join(appDataPath, "ShocklessEngine");
 }

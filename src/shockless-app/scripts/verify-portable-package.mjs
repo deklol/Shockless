@@ -41,6 +41,7 @@ const requiredFiles = [
   "resources/relay/shockwave-codec.mjs",
   "resources/relay/bobba-crypto.mjs",
   "resources/steam/SteamBridge.exe",
+  "resources/steam/SteamBridge64.exe",
 ];
 const requiredFileAlternatives = [
   ["Shockless.exe", "Habbpy v4.exe"],

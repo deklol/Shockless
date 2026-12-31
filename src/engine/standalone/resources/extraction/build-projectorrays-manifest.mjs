@@ -143,6 +143,7 @@ function buildManifest(releaseSummary, spec) {
       backgroundColor: stageColor(drcf)
     },
     director: {
+      version: drcf.directorVersion,
       defaultPalette: readDirectorCastMetadata(chunksRoot).defaultPalette,
     },
     casts,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { origins306ClientVersionId, origins306ExternalParams } from "../../src/habbo/launchParams";
 import { DirectorMovie, MovieManifest } from "../../src/director/Movie";
 import { ScriptInstance } from "../../src/director/Runtime";
 import { CastRegistry } from "../../src/director/members";
@@ -233,6 +234,20 @@ describe("Director network bridge", () => {
     expect(rewriteRelease306VersionCheckPayload(versionCheckPayload(401).replace("@E", "@D"), 1124)).not.toBe(
       rewritten,
     );
+  });
+
+  it("applies the Keystone host build to the literal Lingo VERSIONCHECK and supplies its sw1 URL", () => {
+    const params = new URLSearchParams("keystoneProfile=1");
+    const url = "http://origins-gamedata.habbo.com/external_variables/1";
+    const sw1 = origins306ExternalParams(params).get("sw1")!.split(";");
+    expect(sw1).toContain(`external.variables.txt=${url}`);
+    expect(sw1).toContain("client.version.id=10000");
+    const packet = rewriteRelease306VersionCheckPacket(versionCheckPayload(1148, "2", url), {
+      build: origins306ClientVersionId(params),
+    });
+    expect(packet).toBe(versionCheckPayload(10000, "2", url));
+    params.set("versionCheckBuild", "1234");
+    expect(origins306ClientVersionId(params)).toBe(1234);
   });
 
   it("supports explicit VERSIONCHECK client/url overrides", () => {

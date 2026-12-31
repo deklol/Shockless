@@ -11,7 +11,7 @@ import {
   STEAM_BRIDGE_MAX_TICKET_LENGTH,
   STEAM_BRIDGE_NONCE_LENGTH,
 } from "../src/main/steam/SteamBridgeProtocol";
-import { parseSteamRegistryPath, steamLibraryRoots } from "../src/main/steam/SteamInstallationLocator";
+import { findOriginsSteamApi, parseSteamRegistryPath, steamApiArchitecture, steamLibraryRoots } from "../src/main/steam/SteamInstallationLocator";
 import { parseValveKeyValues, valveObject, valveString, valveValue } from "../src/main/steam/ValveKeyValues";
 
 const FAKE_TICKET = Buffer.from("shockless-test-ticket-not-a-real-credential", "ascii");
@@ -62,6 +62,39 @@ test("Steam registry output parsing accepts only installation path values", () =
   ].join("\r\n");
   assert.equal(parseSteamRegistryPath(output), "C:\\Program Files (x86)\\Steam");
   assert.equal(parseSteamRegistryPath("Language REG_SZ english"), null);
+});
+
+test("Steam API lookup finds the Shockwave and Keystone clients and their architecture", () => {
+  const root = mkdtempSync(join(tmpdir(), "shockless-steam-api-"));
+  const pe = (machine: number): Buffer => {
+    const bytes = Buffer.alloc(0x80);
+    bytes.write("MZ", 0, "ascii");
+    bytes.writeUInt32LE(0x40, 0x3c);
+    bytes.write("PE\0\0", 0x40, "ascii");
+    bytes.writeUInt16LE(machine, 0x44);
+    return bytes;
+  };
+  try {
+    assert.equal(findOriginsSteamApi(join(root, "missing")), null);
+    const keystone = join(root, "habbo-origins-windows-x86_64");
+    mkdirSync(keystone);
+    writeFileSync(join(keystone, "steam_api64.dll"), pe(0x8664));
+    assert.equal(findOriginsSteamApi(root), null, "needs habbo_client.exe beside it");
+    writeFileSync(join(keystone, "habbo_client.exe"), "");
+    assert.equal(findOriginsSteamApi(root), join(keystone, "steam_api64.dll"));
+    assert.equal(findOriginsSteamApi(keystone), join(keystone, "steam_api64.dll"));
+    assert.equal(steamApiArchitecture(join(keystone, "steam_api64.dll")), "x64");
+
+    mkdirSync(join(root, "Xtras"));
+    const shockwave = join(root, "Xtras", "steam_api.dll");
+    writeFileSync(shockwave, pe(0x014c));
+    assert.equal(findOriginsSteamApi(root), shockwave);
+    assert.equal(steamApiArchitecture(shockwave), "x86");
+    writeFileSync(shockwave, pe(0xaa64));
+    assert.throws(() => steamApiArchitecture(shockwave), /neither/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Steam bridge protocol accepts only complete authenticated frames", () => {
